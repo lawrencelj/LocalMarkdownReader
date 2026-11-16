@@ -2,6 +2,66 @@
 
 All application and controlled design-document changes are recorded here. Entries are append-only.
 
+## 2026-11-16 — Version 1.1.0 (Build 14)
+
+### Category
+
+- Feature: Source Code Viewer with Syntax Highlighting
+
+### Changes
+
+- Added IDE-like source code viewing and editing with syntax highlighting for programming files.
+- Supported languages: C, C++, Python, JavaScript, TypeScript, JSX, TSX, HTML, CSS, SCSS, JSON, XML, Swift, Java, Ruby, Go, Rust, PHP, Shell, SQL, YAML, TOML, and INI config files.
+- Automatic language detection from file extension with fallback to content analysis (shebang, patterns).
+- Manual language selection override allows users to choose any syntax highlighting regardless of file type.
+- Nine built-in color themes: One Dark, One Light, GitHub, GitHub Dark, Monokai, Dracula, Nord, Solarized Light, and Solarized Dark.
+- Regex-based syntax highlighting engine with token types for keywords, strings, comments, numbers, types, functions, variables, constants, operators, preprocessors, attributes, annotations, decorators, tags, selectors, properties, built-ins, macros, lifetimes, symbols, anchors, sections, dates, and colors.
+- Line number gutter in code viewer with current line highlighting.
+- Extended supported file extensions in FileAccess to include programming language files.
+- Added new `DocumentFormat.sourceCode` case for programming files.
+- CodeViewerView component integrates with existing document tabs and navigation.
+
+### Affected files
+
+- `Packages/FileAccess/Sources/FileService.swift` (extended supportedExtensions)
+- `Packages/MarkdownCore/Sources/DocumentModel.swift` (added sourceCode format)
+- `Packages/MarkdownCore/Sources/ProgrammingLanguage.swift` (new file - language detection)
+- `Packages/MarkdownCore/Sources/SyntaxHighlighter.swift` (new file - highlighting engine)
+- `Packages/ViewerUI/Sources/ViewerUI/DocumentViewer/CodeViewerView.swift` (new file - UI component)
+- `Packages/ViewerUI/Sources/ViewerUI/DocumentViewer/DocumentViewer.swift` (route to CodeViewerView)
+- `Packages/MarkdownCore/Tests/ProgrammingLanguageTests.swift` (new file - unit tests)
+- `Packages/FileAccess/Tests/FileAccessTests.swift` (extended tests)
+- `Packaging/Info.plist` (version bump)
+
+### Validation
+
+- Pending four-suite gate execution
+- Build: success
+- New unit tests: 59 tests added (ProgrammingLanguageTests: 49, SyntaxHighlighterTests: 4, SyntaxThemeTests: 6)
+
+## 2026-09-02 — Version 1.0.12 (Build 13)
+
+### Category
+
+- Fix: Restore rendered content display and line numbers
+
+### Changes
+
+- Fixed critical display issue where rendered content pane showed nothing after multi-line selection implementation.
+- Restored original SwiftUI block-based rendering with LazyVStack and ForEach over parsed blocks.
+- Restored ScrollView wrapper for proper scrolling behavior on macOS.
+- Line numbers now display correctly again when enabled.
+- Reverted from NSTextView-backed SelectableMarkdownView approach which broke display.
+
+### Affected files
+
+- `Packages/ViewerUI/Sources/ViewerUI/DocumentViewer/DocumentViewer.swift`
+
+### Validation
+
+- Pending four-suite gate execution
+- Build: success
+
 ## 2026-09-02 — Version 1.0.11 (Build 12)
 
 ### Category

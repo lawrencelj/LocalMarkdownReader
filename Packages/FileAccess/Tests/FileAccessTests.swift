@@ -134,6 +134,13 @@ final class FileAccessTests: XCTestCase {
         XCTAssertEqual(FileAccessConfiguration.maxRecentDocuments, 20)
         XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("md"))
         XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("markdown"))
+        // Programming language extensions
+        XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("py"))
+        XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("js"))
+        XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("swift"))
+        XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("c"))
+        XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("cpp"))
+        XCTAssertTrue(FileAccessConfiguration.supportedExtensions.contains("css"))
     }
 
     // MARK: - FileMetadata

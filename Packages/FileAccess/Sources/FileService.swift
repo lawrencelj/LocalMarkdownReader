@@ -175,8 +175,28 @@ public enum FileAccessConfiguration {
 
     /// Supported file extensions
     public static let supportedExtensions = [
+        // Document formats
         "md", "markdown", "txt", "text",
-        "json", "xml", "html", "htm", "tex", "latex"
+        "json", "xml", "html", "htm", "tex", "latex",
+        // Programming languages
+        "c", "h",                           // C
+        "cpp", "cc", "cxx", "hpp", "hxx",   // C++
+        "py", "pyw",                         // Python
+        "js", "mjs", "cjs",                  // JavaScript
+        "ts", "tsx",                         // TypeScript
+        "jsx",                               // JSX
+        "css", "scss", "sass", "less",       // CSS
+        "swift",                             // Swift
+        "java",                              // Java
+        "rb", "erb",                         // Ruby
+        "go",                                // Go
+        "rs",                                // Rust
+        "php",                               // PHP
+        "sh", "bash", "zsh",                 // Shell
+        "sql",                               // SQL
+        "yaml", "yml",                       // YAML
+        "toml",                              // TOML
+        "ini", "conf", "cfg"                 // Config files
     ]
 
     /// Maximum number of recent documents

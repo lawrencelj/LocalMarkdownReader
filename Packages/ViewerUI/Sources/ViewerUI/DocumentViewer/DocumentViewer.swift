@@ -121,6 +121,8 @@ public struct DocumentViewer: View {
                 structuredTextContentView(document.content)
             case .latex:
                 LaTeXPreviewView(content: document.content)
+            case .sourceCode:
+                CodeViewerView()
             case .markdown, .plainText:
                 // TranslationSession is lifecycle-bound to this subtree. A document
                 // identity prevents SwiftUI from reusing the completed first session
@@ -499,23 +501,18 @@ public struct DocumentViewer: View {
     private var formattedContent: some View {
         let rawContent = coordinator.documentState.currentDocument?.content ?? ""
         let blocks = MarkdownBlockParser.parse(rawContent)
-
-        // Use NSTextView-backed view for proper multi-line text selection on macOS
-        #if os(macOS)
-        return SelectableMarkdownView(
-            attributedString: buildFullDocumentNSAttributedString(blocks: blocks),
-            backgroundColor: themeManager.color(for: .background)
-        )
-        #else
-        // Fallback for other platforms
         let showNumbers = coordinator.uiState.showLineNumbers
-        return HStack(alignment: .top, spacing: 0) {
-            if showNumbers {
-                lineNumberColumn(blocks: blocks)
+
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                let nextSourceLine = index + 1 < blocks.count ? blocks[index + 1].sourceLine : nil
+                blockView(
+                    displayedBlock(block),
+                    showNumbers: showNumbers,
+                    nextBlockSourceLine: nextSourceLine
+                )
             }
-            selectableContentColumn(blocks: blocks)
         }
-        #endif
     }
 
     #if os(macOS)
@@ -1284,6 +1281,7 @@ struct SelectableMarkdownView: NSViewRepresentable {
     let backgroundColor: Color
 
     func makeNSView(context: Context) -> NSScrollView {
+        // Create scroll view
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -1291,25 +1289,38 @@ struct SelectableMarkdownView: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
         scrollView.backgroundColor = NSColor(backgroundColor)
-
-        let textView = NSTextView()
+        
+        // Create text storage, layout manager, and text container manually
+        // for more control over the layout
+        let textStorage = NSTextStorage(attributedString: attributedString)
+        let layoutManager = NSLayoutManager()
+        textStorage.addLayoutManager(layoutManager)
+        
+        // Text container with a reasonable initial width that will be updated
+        let textContainer = NSTextContainer(size: NSSize(width: 800, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.widthTracksTextView = true
+        textContainer.heightTracksTextView = false
+        layoutManager.addTextContainer(textContainer)
+        
+        // Create text view with the text container
+        let textView = NSTextView(frame: .zero, textContainer: textContainer)
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = true
         textView.drawsBackground = true
         textView.backgroundColor = NSColor(backgroundColor)
-        textView.textContainerInset = NSSize(width: 0, height: 0)
-
-        // Configure text container for proper wrapping
-        textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainer?.widthTracksTextView = true
-        textView.isHorizontallyResizable = false
+        textView.textContainerInset = NSSize(width: 24, height: 24)
+        
+        // Configure resizing behavior
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-
-        // Set initial content
-        textView.textStorage?.setAttributedString(attributedString)
-
+        
+        // Allow clicking on links
+        textView.isAutomaticLinkDetectionEnabled = false
+        
         scrollView.documentView = textView
         return scrollView
     }
@@ -1317,8 +1328,18 @@ struct SelectableMarkdownView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
 
+        // Update text container width to match scroll view's content width
+        let contentWidth = scrollView.contentSize.width
+        if contentWidth > 0 {
+            textView.textContainer?.containerSize = NSSize(width: contentWidth, height: CGFloat.greatestFiniteMagnitude)
+            textView.frame.size.width = contentWidth
+        }
+
         // Update content if changed
-        if textView.attributedString() != attributedString {
+        let currentString = textView.textStorage?.string ?? ""
+        let newString = attributedString.string
+        
+        if currentString != newString {
             // Preserve selection if possible
             let selectedRanges = textView.selectedRanges
             textView.textStorage?.setAttributedString(attributedString)

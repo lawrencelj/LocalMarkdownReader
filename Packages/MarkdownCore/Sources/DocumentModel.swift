@@ -13,6 +13,7 @@ public enum DocumentFormat: String, Sendable, Codable {
     case xml
     case html
     case latex
+    case sourceCode
 
     public init(url: URL) {
         switch url.pathExtension.lowercased() {
@@ -21,12 +22,35 @@ public enum DocumentFormat: String, Sendable, Codable {
         case "xml": self = .xml
         case "html", "htm": self = .html
         case "tex", "latex": self = .latex
+        // Programming languages are now detected as source code
+        case "c", "h",
+             "cpp", "cc", "cxx", "hpp", "hxx",
+             "py", "pyw",
+             "js", "mjs", "cjs", "jsx",
+             "ts", "tsx",
+             "css", "scss", "sass", "less",
+             "swift",
+             "java",
+             "rb", "erb",
+             "go",
+             "rs",
+             "php",
+             "sh", "bash", "zsh",
+             "sql",
+             "yaml", "yml",
+             "toml",
+             "ini", "conf", "cfg":
+            self = .sourceCode
         default: self = .plainText
         }
     }
 
     public var isStructuredText: Bool {
         self == .json || self == .xml
+    }
+
+    public var isSourceCode: Bool {
+        self == .sourceCode
     }
 }
 
@@ -84,7 +108,7 @@ public struct DocumentModel: Sendable, Codable, Identifiable, Hashable {
         case .markdown, .plainText:
             let parser = MarkdownParser()
             attributedContent = try parser.parseToAttributedString(content)
-        case .json, .xml, .html, .latex:
+        case .json, .xml, .html, .latex, .sourceCode:
             attributedContent = AttributedString(content)
         }
     }
