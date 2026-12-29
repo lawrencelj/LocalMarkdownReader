@@ -952,72 +952,23 @@ public struct DocumentViewer: View {
 
     // MARK: - Table
 
-    /// Renders each table row as its own line with individual shading. Row 0 is
-    /// the header row, followed by a divider and the body rows.
     private func tableBlockView(_ block: MarkdownBlock, showNumbers: Bool) -> some View {
-        let rows = block.tableRows
-
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                // Header line maps to the source line; body rows skip the
-                // separator line that sits between header and body in source.
-                let lineNum = rowIdx == 0 ? block.sourceLine : block.sourceLine + rowIdx + 1
-                let rowIndex = block.id + rowIdx
-                VStack(spacing: 0) {
-                    HStack(alignment: .top, spacing: 0) {
-                        if showNumbers {
-                            Text("\(lineNum)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(coordinator.documentState.focusedLine == lineNum
-                                    ? Color.accentColor
-                                    : Color.gray.opacity(0.4))
-                                .frame(width: 36, alignment: .trailing)
-                                .padding(.trailing, 8)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    coordinator.documentState.focusedLine = lineNum
-                                }
-                        }
-
-                        tableRowCells(row, isHeader: rowIdx == 0, segIDPrefix: "seg-\(block.id)-r\(rowIdx)")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(
-                        coordinator.documentState.focusedLine == lineNum
-                            ? Color.accentColor.opacity(0.12)
-                            : (rowIndex % 2 == 0 ? Color.clear : Color.gray.opacity(0.04))
-                    )
-                    .id("content-line-\(lineNum)")
-
-                    if rowIdx == 0 {
-                        Divider()
-                    }
-                }
+        let rows = block.tableRows.enumerated().map { row, cells in
+            cells.enumerated().map { column, runs in
+                attributed(runs, segID: "seg-\(block.id)-r\(row)-c\(column)")
             }
         }
-    }
-
-    private func tableRowCells(_ cells: [[InlineRun]], isHeader: Bool, segIDPrefix: String? = nil) -> some View {
-        HStack(spacing: 0) {
-            ForEach(Array(cells.enumerated()), id: \.offset) { colIdx, cell in
-                Text(attributed(cell, segID: segIDPrefix.map { "\($0)-c\(colIdx)" }))
-                    .font(.system(size: 14 * themeManager.fontSizeMultiplier, weight: isHeader ? .semibold : .regular))
-                    .foregroundStyle(themeManager.color(for: .primary))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-
-                if colIdx < cells.count - 1 {
-                    Rectangle()
-                        .fill(Color.gray.opacity(0.2))
-                        .frame(width: 1)
-                }
-            }
-        }
-        .background(isHeader ? Color.gray.opacity(0.08) : Color.clear)
+        return ResizableMarkdownTable(
+            rows: rows,
+            sourceLine: block.sourceLine,
+            blockID: block.id,
+            showNumbers: showNumbers,
+            focusedLine: Binding(
+                get: { coordinator.documentState.focusedLine },
+                set: { coordinator.documentState.focusedLine = $0 }
+            ),
+            currentMatch: coordinator.documentState.isCompareMode ? nil : findCurrentSegID
+        )
     }
 
     // MARK: - Inline Rendering
@@ -1211,7 +1162,7 @@ public struct DocumentViewer: View {
                     for (colIdx, cell) in row.enumerated() {
                         segments.append((
                             id: "seg-\(block.id)-r\(rowIdx)-c\(colIdx)",
-                            anchorID: block.anchorID,
+                            anchorID: "content-line-\(block.sourceLine + (rowIdx == 0 ? 0 : rowIdx + 1))",
                             plain: cell.plainText
                         ))
                     }
@@ -1231,12 +1182,14 @@ public struct DocumentViewer: View {
                 compareHeader(title: coordinator.documentState.currentDocument?.title ?? "Document 1")
                 ScrollView {
                     compareRendered(coordinator.documentState.currentDocument?.content ?? "")
+                        .id(coordinator.documentState.currentDocument?.id)
                 }
             }
             VStack(spacing: 0) {
                 compareHeader(title: coordinator.documentState.compareDocument?.title ?? "Document 2")
                 ScrollView {
                     compareRendered(coordinator.documentState.compareDocument?.content ?? "")
+                        .id(coordinator.documentState.compareDocument?.id)
                 }
             }
         }

@@ -177,8 +177,6 @@ public class ThemeManager {
             return .aaa
         } else if ratio >= 4.5 {
             return .aa
-        } else if ratio >= 3.0 {
-            return .fail
         } else {
             return .fail
         }
@@ -272,7 +270,7 @@ public class ThemeManager {
 
     private func applyHighContrastColors() {
         colorOverrides[.primary] = .black
-        colorOverrides[.secondary] = .gray
+        colorOverrides[.secondary] = Color(white: 0.35)
         colorOverrides[.background] = .white
         colorOverrides[.accent] = .blue
     }
@@ -314,9 +312,19 @@ public class ThemeManager {
     }
 
     private func calculateContrastRatio(_ foreground: Color, _ background: Color) -> Double {
-        // Simplified contrast ratio calculation
-        // A real implementation would convert to RGB and calculate proper contrast
-        4.5 // Placeholder
+        // SwiftUI resolves dynamic colors to linear sRGB. Composite translucent
+        // text over the background before computing WCAG relative luminance.
+        var environment = EnvironmentValues()
+        environment.colorScheme = currentTheme == .dark ? .dark : .light
+        func luminance(_ color: Color, over base: Double) -> Double {
+            let rgb = color.resolve(in: environment)
+            let value = 0.2126 * Double(rgb.linearRed) + 0.7152 * Double(rgb.linearGreen)
+                + 0.0722 * Double(rgb.linearBlue)
+            return value * Double(rgb.opacity) + base * (1 - Double(rgb.opacity))
+        }
+        let bg = luminance(background, over: environment.colorScheme == .dark ? 0 : 1)
+        let fg = luminance(foreground, over: bg)
+        return (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05)
     }
 
     private func validateColorForColorBlindness(_ color: Color) -> Bool {

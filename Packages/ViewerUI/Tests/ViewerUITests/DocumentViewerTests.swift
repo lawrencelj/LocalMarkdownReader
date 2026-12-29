@@ -70,12 +70,12 @@ final class DocumentViewerTests: XCTestCase {
         XCTAssertFalse(coordinator.uiState.isDocumentLoaded)
     }
 
-    func testDocumentLoadingPerformance() throws {
-        // A hard wall-clock threshold on full load+index of a large document is
-        // environment-dependent (CI vs local) and therefore flaky as a unit test.
-        // Load-time budgets belong in a dedicated performance harness (see the CI
-        // performance job), not the unit suite.
-        throw XCTSkip("Wall-clock load-time budget is environment-dependent; measure in a performance harness.")
+    func testDocumentLoadingPerformance() async throws {
+        let content = String(repeating: "# Section\n\nBody text.\n\n", count: 500)
+        let start = ContinuousClock.now
+        let doc = try await DocumentService().parseMarkdown(content)
+        XCTAssertEqual(doc.content, content)
+        XCTAssertLessThan(start.duration(to: .now), .seconds(5))
     }
 
     // MARK: - Viewport Rendering Tests
@@ -109,20 +109,30 @@ final class DocumentViewerTests: XCTestCase {
 
     // MARK: - Accessibility Tests
 
-    /// Function: DocumentViewer accessibility structure.
-    /// Rendered-view accessibility (labels/traits) can only be inspected from a
-    /// UI test target (ViewInspector); this unit target cannot instantiate the
-    /// view's body without a hosting hierarchy. Skipped honestly rather than
-    /// asserting a meaningless `true`.
-    func testDocumentViewAccessibility() throws {
-        throw XCTSkip("Rendered-view accessibility requires a UI test target (ViewInspector).")
+    #if os(macOS)
+    func testDocumentViewAccessibility() async throws {
+        let viewer = try await HostedViewer.document(coordinator)
+        defer { viewer.window.close() }
+        for label in ["Owner", "Task", "Day", "Review"] {
+            XCTAssertEqual(try viewer.element(label).accessibilityRole?(), .staticText)
+        }
+        XCTAssertEqual(viewer.elements.filter { $0.accessibilityRole?() == .splitter }.count, 4)
     }
 
-    /// Function: VoiceOver navigation/announcements.
-    /// Requires a UI test target; skipped honestly (was a passing placeholder).
-    func testVoiceOverSupport() throws {
-        throw XCTSkip("VoiceOver behavior requires a UI test target.")
+    func testVoiceOverSupport() async throws {
+        let viewer = try await HostedViewer.document(coordinator)
+        defer { viewer.window.close() }
+        let grip = try viewer.element("Column 1 width")
+        let initial = try viewer.frame("Task").minX
+        XCTAssertTrue(grip.accessibilityPerformIncrement?() == true)
+        viewer.layout()
+        XCTAssertEqual(try viewer.frame("Task").minX, initial + 16, accuracy: 1)
+        XCTAssertEqual(grip.accessibilityValueDescription?(), "241 points")
+        XCTAssertTrue(grip.accessibilityPerformDecrement?() == true)
+        viewer.layout()
+        XCTAssertEqual(try viewer.frame("Task").minX, initial, accuracy: 1)
     }
+    #endif
 
     /// Function: ThemeManager.adjustFontSize(multiplier:) — Dynamic Type scaling.
     /// Input: a sequence of increasing multipliers. Output: fontSizeMultiplier
@@ -170,12 +180,16 @@ final class DocumentViewerTests: XCTestCase {
 
     // MARK: - Performance Tests
 
-    func testMemoryUsageWithLargeDocument() throws {
-        // `getTestMemoryUsage()` reports whole-process resident size, which
-        // includes the test host and every previously-run test — it is not a
-        // deterministic measure of this operation's footprint. Memory budgets
-        // belong in a dedicated performance/memory harness.
-        throw XCTSkip("Whole-process RSS is not a deterministic per-operation memory measure.")
+    func testMemoryUsageWithLargeDocument() {
+        // Bound the incremental footprint, including retained blocks, not the whole host.
+        let text = String(repeating: "| A | B |\n|---|---|\n| one | two |\n\n", count: 2000)
+        let baseline = getTestMemoryUsage()
+        XCTAssertGreaterThan(baseline, 0)
+        let blocks = MarkdownBlockParser.parse(text)
+        let resident = getTestMemoryUsage()
+        XCTAssertEqual(blocks.count, 2000)
+        XCTAssertGreaterThan(resident, 0)
+        XCTAssertLessThan(resident - baseline, 128 * 1024 * 1024)
     }
 
     func testRenderingPerformance() {

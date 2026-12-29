@@ -349,3 +349,43 @@ This baseline entry records known application and design changes completed befor
 ### Validation
 
 - Rule document version advanced from v1.0 to v1.1.
+
+## 2026-12-29 — Version 1.2.0 (Build 15)
+
+### Category
+
+- Feature: Resizable columns in rendered Markdown tables
+
+### Changes
+
+- Drag a header grip to resize a column and reflow all rows. Use the arrow keys on a focused grip or its context menu for step adjustments. Double-click to reset that table.
+- Keep widths local to each rendered table in reading and comparison views. Allow horizontal scrolling at minimum widths without changing Markdown source.
+- Target the matching row and cell when navigating table search results.
+
+### Affected components
+
+- ViewerUI: `DocumentViewer.swift`, `ResizableMarkdownTable.swift`, `TableColumnWidthsTests.swift`
+- Packaging: `Packaging/Info.plist`
+
+### Validation
+
+- macOS `swift test`: 329 passed, 11 skipped, 0 failed, including five passing table layout tests.
+- Local arm64 preview: release configuration compiled. Verified signature, icon, plist and version. Inspected column width and reset actions in the running app. UI automation timed out before confirming drag and double-click on the sample.
+- Release pending separate passing Unit, Functional, Integration and Security reports and independent verification.
+
+## 2026-12-30 — Version 1.2.1 (Build 16)
+
+### Fixes and release testing
+
+- Replaced the macOS table grip with a native divider for drag, double-click, keyboard, menu, VoiceOver and right-to-left interaction. Replaced the fixed contrast score with a luminance calculation and darkened high-contrast secondary text.
+- Added hosted viewer, load, memory and security tests and a four-suite runner in `Scripts/release-tests.rb`. Replaced 11 skipped macOS cases with executable checks. Automated checks cover selected accessibility behaviors, not full WCAG certification.
+- Affected: ViewerUI table and theme code, ViewerUI and MarkdownCore tests, release runner and packaging metadata.
+- Validation: Unit 215/215, Functional 77/77, Integration 31/31, Security 25/25. Independent review rejected offscreen vertical navigation. Candidate not released.
+
+## 2026-12-30 — Version 1.2.2 (Build 17)
+
+### Fix: Vertical navigation after resizing tables
+
+- Exposed measured row targets to the vertical document reader while keeping horizontal cell navigation local to each table. Source-line selection and Find now bring distant rows into view.
+- Affected: `ResizableMarkdownTable.swift`, `HostedViewer.swift`, `Packaging/Info.plist`, README and `documents/Quality/TABLE_RESIZING_LESSONS_LEARNED.md` v1.0.
+- Validation: reproduced failures in two- and ten-column tables, then passed Unit 215/215, Functional 77/77, Integration 33/33 and Security 25/25. Independent verifier accepted the corrected implementation after 17 focused tests and six separate boundary probes.

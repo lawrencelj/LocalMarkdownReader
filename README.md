@@ -5,6 +5,7 @@ A native macOS markdown viewer and editor built with Swift and SwiftUI.
 ## Features
 
 - **Formatted Rendering** — Headings, bold, italic, code blocks, lists, blockquotes, links
+- **Resizable Markdown tables** — Drag a header divider in the reader or either comparison pane. Use the arrow keys on a focused divider or right-click for sizing options. Double-click to reset that table. Widths are local to the view and never edit the file.
 - **Document Outline** — Click headings to navigate
 - **Full-Text Search** — Fast search with relevance scoring
 - **Source Editor** — Edit raw markdown with live preview refresh
@@ -73,11 +74,15 @@ Packages/
 
 ## Testing
 
-66 functional tests covering parsing, search, settings, and state management:
-
-```bash
-swift test --filter "FunctionalTests"
-```
+On macOS, run `swift test` during development. For a release, run
+`ruby Scripts/release-tests.rb --staged` with all changes staged and then
+`ruby Scripts/release-tests.rb` on the clean candidate commit. Each run
+checks Swift's test inventory and writes Unit, Functional, Integration and
+Security reports and logs under `test_output/<SHA>/<UTC timestamp>/`.
+Security also reruns input-validation cases from other suites. An unmapped,
+missing, skipped or failing test blocks release. Hosted macOS tests require
+a GUI session. Automated accessibility checks do not certify full WCAG
+compliance or test spoken VoiceOver output.
 
 ## License
 

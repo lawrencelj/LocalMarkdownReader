@@ -1,0 +1,307 @@
+import SwiftUI
+
+/// Widths are shared by all rows. Each drag is relative to its starting layout.
+struct TableColumnWidths: Equatable {
+    static let minimum: CGFloat = 72
+    private(set) var values: [CGFloat]
+
+    init(count: Int, available: CGFloat) {
+        let width = max(Self.minimum, (available.isFinite ? available : 0) / CGFloat(max(1, count)))
+        values = Array(repeating: width, count: count)
+    }
+
+    func resized(at column: Int, by distance: CGFloat) -> Self {
+        guard values.indices.contains(column), distance.isFinite else { return self }
+        var result = self
+        let width = max(Self.minimum, values[column] + distance)
+        guard width.isFinite else { return self }
+        result.values[column] = width
+        // Trade space with the next column before extending the scrollable table.
+        if values.indices.contains(column + 1) {
+            result.values[column + 1] = max(Self.minimum, values[column + 1] - (width - values[column]))
+        }
+        return result
+    }
+}
+
+struct ResizableMarkdownTable: View {
+    let rows: [[AttributedString]]
+    let sourceLine: Int
+    let blockID: Int
+    let showNumbers: Bool
+    @Binding var focusedLine: Int?
+    let currentMatch: String?
+    @Environment(\.themeManager) private var themeManager
+    @Environment(\.layoutDirection) private var direction
+    @State private var paneWidth: CGFloat = 0
+    @State private var customWidths: TableColumnWidths?
+    #if os(macOS)
+    @State private var drag: Resize?
+    #else
+    @GestureState private var drag: Resize?
+    #endif
+
+    // A nested scroll view owns its descendants' scroll IDs. Publish row
+    // geometry so the vertical reader can target a sibling of the horizontal scroller.
+    private struct RowBounds: PreferenceKey {
+        static let defaultValue: [Int: Anchor<CGRect>] = [:]
+        static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
+            value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+        }
+    }
+
+    private struct Resize {
+        let column: Int
+        let distance: CGFloat
+    }
+
+    var body: some View {
+        let count = rows.map(\.count).max() ?? 0
+        let available = paneWidth - (showNumbers ? 44 : 0) - 16
+        let defaults = TableColumnWidths(count: count, available: available)
+        let widths = customWidths.flatMap { $0.values.count == count ? $0 : nil } ?? defaults
+        let visible = drag.map { widths.resized(at: $0.column, by: $0.distance) } ?? widths
+
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows.indices, id: \.self) { index in
+                        tableRow(index, widths: visible.values, committed: widths)
+                        if index == 0 { Divider() }
+                    }
+                }
+                .padding(.horizontal, 8)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+            .onChange(of: currentMatch, initial: true) { _, match in
+                if let match, match.hasPrefix("seg-\(blockID)-r") {
+                    proxy.scrollTo(match)
+                }
+            }
+        }
+        .overlayPreferenceValue(RowBounds.self) { bounds in
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    ForEach(bounds.keys.sorted(), id: \.self) { line in
+                        if let anchor = bounds[line] {
+                            Color.clear.frame(height: geometry[anchor].height)
+                                .id("content-line-\(line)")
+                            if line == sourceLine { Divider().hidden() }
+                        }
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func tableRow(_ row: Int, widths: [CGFloat], committed: TableColumnWidths) -> some View {
+        let line = sourceLine + (row == 0 ? 0 : row + 1)
+        let focused = focusedLine == line
+        return HStack(alignment: .top, spacing: 0) {
+            if showNumbers {
+                Text("\(line)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(focused ? Color.accentColor : Color.gray.opacity(0.4))
+                    .frame(width: 36, alignment: .trailing)
+                    .padding(.trailing, 8)
+                    .contentShape(Rectangle())
+                    .onTapGesture { focusedLine = line }
+            }
+            HStack(spacing: 0) {
+                ForEach(widths.indices, id: \.self) { column in
+                    let cell = rows[row].indices.contains(column) ? rows[row][column] : AttributedString()
+                    Text(cell)
+                        .font(.system(size: 14 * themeManager.fontSizeMultiplier,
+                                      weight: row == 0 ? .semibold : .regular))
+                        .foregroundStyle(themeManager.color(for: .primary))
+                        .textSelection(.enabled)
+                        .padding(.leading, 10)
+                        .padding(.trailing, row == 0 && column == widths.count - 1 ? 18 : 10)
+                        .padding(.vertical, 4)
+                        .frame(width: widths[column], alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .id("seg-\(blockID)-r\(row)-c\(column)")
+                    if column + 1 < widths.count {
+                        Color.clear.frame(width: 0)
+                            .overlay { Rectangle().fill(Color.gray.opacity(0.25)).frame(width: 1) }
+                    }
+                }
+            }
+            .background(row == 0 ? Color.gray.opacity(0.08) : Color.clear)
+            .overlay(alignment: .leading) {
+                if row == 0 {
+                    HStack(spacing: 0) {
+                        ForEach(widths.indices, id: \.self) { column in
+                            Color.clear.frame(width: widths[column])
+                                .allowsHitTesting(false)
+                                .overlay(alignment: .trailing) {
+                                    resizeHandle(column, committed: committed)
+                                        .offset(x: column == widths.count - 1 ? 0 : 8)
+                                }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+        .background(focused ? Color.accentColor.opacity(0.12)
+            : ((blockID + row).isMultiple(of: 2) ? Color.clear : Color.gray.opacity(0.04)))
+        .anchorPreference(key: RowBounds.self, value: .bounds) { [line: $0] }
+    }
+
+    private func resizeHandle(_ column: Int, committed: TableColumnWidths) -> some View {
+        #if os(macOS)
+        MacColumnGrip(column: column, width: committed.values[column], rtl: direction == .rightToLeft,
+                      preview: { drag = $0.map { Resize(column: column, distance: $0) } },
+                      adjust: {
+                          drag = nil
+                          customWidths = committed.resized(at: column, by: $0)
+                      },
+                      reset: { drag = nil; customWidths = nil })
+            .frame(width: 16)
+        #else
+        TableResizeGrip(column: column, width: committed.values[column],
+                        active: drag?.column == column,
+                        adjust: { customWidths = committed.resized(at: column, by: $0) },
+                        reset: { customWidths = nil })
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .updating($drag) { value, state, _ in
+                        state = Resize(column: column, distance: value.translation.width)
+                    }
+                    .onEnded { value in
+                        customWidths = committed.resized(at: column, by: value.translation.width)
+                    }
+            )
+        #endif
+    }
+}
+
+#if os(macOS)
+private struct MacColumnGrip: NSViewRepresentable {
+    let column: Int
+    let width: CGFloat
+    let rtl: Bool
+    let preview: (CGFloat?) -> Void
+    let adjust: (CGFloat) -> Void
+    let reset: () -> Void
+
+    func makeNSView(context: Context) -> Grip { Grip() }
+
+    func updateNSView(_ view: Grip, context: Context) {
+        view.control = self
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.splitter)
+        view.setAccessibilityLabel("Column \(column + 1) width")
+        view.setAccessibilityValueDescription(String(format: "%.0f points", width))
+        view.toolTip = "Drag to resize column. Double-click to reset table widths."
+    }
+
+    final class Grip: NSView {
+        var control: MacColumnGrip?
+        private var origin: CGFloat?
+        override var acceptsFirstResponder: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let focused = window?.firstResponder === self
+            (focused || origin != nil ? NSColor.controlAccentColor : .secondaryLabelColor).setFill()
+            for x in [bounds.midX - 3, bounds.midX + 1] {
+                NSBezierPath(roundedRect: NSRect(x: x, y: bounds.midY - 7, width: 2, height: 14),
+                             xRadius: 1, yRadius: 1).fill()
+            }
+        }
+
+        override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+        override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(self)
+            if event.clickCount == 2 {
+                origin = nil
+                control?.reset()
+            } else {
+                origin = event.locationInWindow.x
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let origin else { return }
+            control?.preview((event.locationInWindow.x - origin) * (control?.rtl == true ? -1 : 1))
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let origin else { return }
+            self.origin = nil
+            let distance = (event.locationInWindow.x - origin) * (control?.rtl == true ? -1 : 1)
+            if distance == 0 { control?.preview(nil) } else { control?.adjust(distance) }
+        }
+
+        override func keyDown(with event: NSEvent) {
+            switch event.specialKey {
+            case .leftArrow: control?.adjust(control?.rtl == true ? 16 : -16)
+            case .rightArrow: control?.adjust(control?.rtl == true ? -16 : 16)
+            default: super.keyDown(with: event)
+            }
+        }
+
+        @objc private func narrow() { control?.adjust(-16) }
+        @objc private func widen() { control?.adjust(16) }
+        @objc private func reset() { control?.reset() }
+        override func accessibilityPerformIncrement() -> Bool { widen(); return true }
+        override func accessibilityPerformDecrement() -> Bool { narrow(); return true }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Narrow Column", action: #selector(narrow), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Widen Column", action: #selector(widen), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Reset Table Widths", action: #selector(reset), keyEquivalent: "").target = self
+            return menu
+        }
+    }
+}
+#else
+private struct TableResizeGrip: View {
+    let column: Int
+    let width: CGFloat
+    let active: Bool
+    let adjust: (CGFloat) -> Void
+    let reset: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Capsule().frame(width: 2, height: 14)
+            Capsule().frame(width: 2, height: 14)
+        }
+        .foregroundStyle(active || focused ? Color.accentColor : Color.secondary)
+        .frame(width: 16)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .focusable()
+        .focused($focused)
+        .onKeyPress(.leftArrow) { adjust(-16); return .handled }
+        .onKeyPress(.rightArrow) { adjust(16); return .handled }
+        .onTapGesture(count: 2, perform: reset)
+        .contextMenu {
+            Button("Narrow Column") { adjust(-16) }
+            Button("Widen Column") { adjust(16) }
+            Divider()
+            Button("Reset Table Widths", action: reset)
+        }
+        .help("Drag to resize column. Double-click to reset table widths.")
+        .accessibilityElement()
+        .accessibilityLabel("Column \(column + 1) width")
+        .accessibilityValue(String(format: "%.0f points", width))
+        .accessibilityAdjustableAction { direction in
+            adjust(direction == .increment ? 16 : -16)
+        }
+        .accessibilityAction(named: "Reset Table Widths", reset)
+    }
+}
+#endif
