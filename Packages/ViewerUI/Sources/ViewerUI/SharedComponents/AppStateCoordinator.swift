@@ -94,6 +94,58 @@ public class AppStateCoordinator {
         return documentState.untitledDocumentIDs.contains(document.id)
     }
 
+    // Unsaved edits belong to the document, not to a particular sidebar view.
+    private var drafts: [UUID: String] = [:]
+    private var saving: Set<UUID> = []
+    public var saveError: String?
+
+    // Lazy stacks can destroy off-screen tables. Store manual overrides only,
+    // for the lifetime of the open file, including replacement models on Save.
+    var tableWidths: [UUID: [Int: TableColumnWidths]] = [:]
+
+    private func transferWidths(from old: UUID, to new: UUID) {
+        if let widths = tableWidths.removeValue(forKey: old) { tableWidths[new] = widths }
+    }
+
+    public func hasDraft(for document: DocumentModel) -> Bool {
+        drafts[document.id] != nil
+    }
+
+    var readerSource: String {
+        guard let document = documentState.currentDocument else { return "" }
+        return uiState.hasUnsavedChanges ? uiState.editorContent : document.content
+    }
+
+    func editSource(_ text: String) {
+        guard let document = documentState.currentDocument else { return }
+        uiState.editorContent = text
+        uiState.hasUnsavedChanges = text != document.content
+        drafts[document.id] = uiState.hasUnsavedChanges ? text : nil
+    }
+
+    private func restoreDraft() {
+        let document = documentState.currentDocument
+        let draft = document.flatMap { drafts[$0.id] }
+        uiState.editorContent = draft ?? document?.content ?? ""
+        uiState.hasUnsavedChanges = draft != nil
+    }
+
+    // The AST identifies tasks. Only replace the marker on that exact line,
+    // never bracketed prose, code, or text from a stale rendered document.
+    func setTask(_ checked: Bool, at marker: ListMarker, in documentID: UUID) {
+        guard let document = documentState.currentDocument, document.id == documentID,
+              document.format == .markdown, !documentState.isCompareMode,
+              marker.checked != nil, marker.line > 0 else { return }
+        var source = readerSource
+        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
+        guard lines.indices.contains(marker.line - 1) else { return }
+        let line = lines[marker.line - 1]
+        guard let index = ListMarker.taskIndex(in: line) else { return }
+        guard (source[index].lowercased() == "x") != checked else { return }
+        source.replaceSubrange(index...index, with: checked ? "x" : " ")
+        editSource(source)
+    }
+
     public func createNewDocument() async {
         let reference = DocumentReference(
             url: FileManager.default.temporaryDirectory
@@ -131,6 +183,12 @@ public class AppStateCoordinator {
     private var lastRequestedReference: DocumentReference?
 
     public func loadDocument(_ reference: DocumentReference) async {
+        if let index = documentState.openDocuments.firstIndex(where: {
+            drafts[$0.id] != nil && isSameDocumentURL($0.reference.url, reference.url)
+        }) {
+            await switchToDocument(at: index)
+            return
+        }
         lastRequestedReference = reference
         await performanceMonitor.trackOperation("document_load") {
             documentState.isLoading = true
@@ -148,12 +206,13 @@ public class AppStateCoordinator {
                 documentState.scrollToHeadingID = nil
 
                 // Populate editor with raw source
-                uiState.editorContent = document.content
+                restoreDraft()
 
                 // Add to open documents (or switch if already open)
                 if let existingIndex = documentState.openDocuments.firstIndex(where: {
                     isSameDocumentURL($0.reference.url, reference.url)
                 }) {
+                    transferWidths(from: documentState.openDocuments[existingIndex].id, to: document.id)
                     documentState.openDocuments[existingIndex] = document
                     documentState.activeDocumentIndex = existingIndex
                 } else {
@@ -170,7 +229,6 @@ public class AppStateCoordinator {
 
                 // Update UI state
                 uiState.isDocumentLoaded = true
-                uiState.hasUnsavedChanges = false
             } catch {
                 documentState.parseError = error
                 uiState.isDocumentLoaded = false
@@ -204,8 +262,7 @@ public class AppStateCoordinator {
         documentState.scrollPosition = 0
         documentState.parseError = nil
         documentState.scrollToHeadingID = nil
-        documentState.compareDocument = nil
-        documentState.isCompareMode = false
+        exitCompareMode()
 
         // Remove from open documents
         if !documentState.openDocuments.isEmpty {
@@ -225,6 +282,8 @@ public class AppStateCoordinator {
         }
 
         if let closingDocumentID {
+            tableWidths[closingDocumentID] = nil
+            drafts.removeValue(forKey: closingDocumentID)
             documentState.untitledDocumentIDs.remove(closingDocumentID)
         }
 
@@ -234,8 +293,7 @@ public class AppStateCoordinator {
         searchState.currentResultIndex = 0
 
         uiState.isDocumentLoaded = documentState.currentDocument != nil
-        uiState.hasUnsavedChanges = false
-        uiState.editorContent = documentState.currentDocument?.content ?? ""
+        restoreDraft()
     }
 
     // MARK: - Multi-Document Operations
@@ -252,8 +310,7 @@ public class AppStateCoordinator {
         documentState.scrollToHeadingID = nil
 
         uiState.isDocumentLoaded = true
-        uiState.editorContent = doc.content
-        uiState.hasUnsavedChanges = false
+        restoreDraft()
 
         // Keep search state consistent when switching returns.
         await searchService.indexDocument(doc)
@@ -270,6 +327,8 @@ public class AppStateCoordinator {
         }
 
         let closingDocument = documentState.openDocuments.remove(at: index)
+        tableWidths[closingDocument.id] = nil
+        drafts.removeValue(forKey: closingDocument.id)
         documentState.untitledDocumentIDs.remove(closingDocument.id)
 
         let newIndex = min(index, documentState.openDocuments.count - 1)
@@ -283,6 +342,7 @@ public class AppStateCoordinator {
     public func openForCompare(_ reference: DocumentReference) async {
         do {
             let document = try await documentService.loadDocument(reference)
+            exitCompareMode()
             documentState.compareDocument = document
             documentState.isCompareMode = true
         } catch {
@@ -292,6 +352,7 @@ public class AppStateCoordinator {
 
     /// Exit compare mode
     public func exitCompareMode() {
+        if let id = documentState.compareDocument?.id { tableWidths[id] = nil }
         documentState.compareDocument = nil
         documentState.isCompareMode = false
     }
@@ -313,40 +374,77 @@ public class AppStateCoordinator {
     /// Save the active document to a new destination and continue editing it there.
     public func saveEditedContent(_ content: String, to destinationURL: URL) async {
         guard let currentDocument = documentState.currentDocument else { return }
-        let oldDocumentID = currentDocument.id
-        let destinationURL = destinationURL.standardizedFileURL
-
-        do {
-            try content.write(to: destinationURL, atomically: true, encoding: .utf8)
-
-            // Re-parse and update the rendered view
-            let reference = DocumentReference(
-                url: destinationURL,
-                fileSize: Int64(content.utf8.count)
-            )
-            let document = try await documentService.loadDocument(reference)
-            documentState.currentDocument = document
-            documentState.documentContent = document.attributedContent
-            documentState.documentMetadata = document.metadata
-            documentState.parseError = nil
-            documentState.untitledDocumentIDs.remove(oldDocumentID)
-
-            // Update in open documents list
-            if let idx = documentState.openDocuments.firstIndex(where: { $0.id == oldDocumentID }) {
-                documentState.openDocuments[idx] = document
-            }
-
-            uiState.editorContent = content
-            uiState.hasUnsavedChanges = false
-
-            await userPreferences.addRecentFile(reference)
-
-            // Keep search state consistent when saving returns.
-            await searchService.indexDocument(document)
-            await updateSearchOutline()
-        } catch {
-            documentState.parseError = error
+        let id = currentDocument.id
+        guard saving.insert(id).inserted else {
+            saveError = "A save is already in progress. Please save your latest changes again."
+            return
         }
+        defer { saving.remove(id) }
+        let destination = destinationURL.standardizedFileURL
+        let draftAtStart = drafts[id]
+        saveError = nil
+        do {
+            // Parse the exact snapshot first: a rejected draft must never reach disk.
+            let reference = DocumentReference(url: destination, fileSize: Int64(content.utf8.count))
+            let document = try await documentService.parseMarkdown(content, reference: reference)
+            let active = documentState.currentDocument?.id == id
+            let index = documentState.openDocuments.firstIndex { $0.id == id }
+            guard active || index != nil else { return } // closed during parsing
+            let original = isSameDocumentURL(currentDocument.reference.url, destination)
+            if documentState.openDocuments.contains(where: {
+                $0.id != id && isSameDocumentURL($0.reference.url, destination)
+            }) {
+                saveError = "This destination is open in another tab. Choose a different file."
+                return
+            }
+            try write(content, to: destination, expected: original ? currentDocument.content : nil)
+            if let index { documentState.openDocuments[index] = document }
+            transferWidths(from: id, to: document.id)
+            documentState.untitledDocumentIDs.remove(id)
+
+            // A later edit (even undoing back to the original) wins over this snapshot.
+            let latest = drafts.removeValue(forKey: id)
+            if latest != draftAtStart {
+                let text = latest ?? currentDocument.content
+                if text != document.content { drafts[document.id] = text }
+            }
+            if active {
+                documentState.currentDocument = document
+                documentState.documentContent = document.attributedContent
+                documentState.documentMetadata = document.metadata
+                documentState.parseError = nil
+                restoreDraft()
+                await searchService.indexDocument(document)
+                if documentState.currentDocument?.id == document.id { await updateSearchOutline() }
+            }
+            await userPreferences.addRecentFile(reference)
+        } catch {
+            saveError = "Couldn’t save \(destination.lastPathComponent): \(error.localizedDescription)"
+        }
+    }
+
+    private func write(_ content: String, to url: URL, expected: String?) throws {
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing,
+                                       error: &coordinationError) { destination in
+            result = Result {
+                if let expected {
+                    let size = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    guard let size, size <= MarkdownParser.maxDocumentSize * 2 + 3,
+                          MarkdownParser.normalizedLineEndings(try String(contentsOf: destination, encoding: .utf8))
+                            .utf8.elementsEqual(expected.utf8) else {
+                        throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteFileExistsError,
+                                      userInfo: [NSLocalizedDescriptionKey:
+                                        "The file changed outside Markdown Reader. Use Save As to keep both copies."])
+                    }
+                }
+                try content.write(to: destination, atomically: true, encoding: .utf8)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileWriteUnknown) }
+        try result.get()
     }
 
     // MARK: - Search Operations

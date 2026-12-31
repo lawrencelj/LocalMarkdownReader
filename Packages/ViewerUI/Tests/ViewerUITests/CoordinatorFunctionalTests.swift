@@ -31,6 +31,87 @@ final class CoordinatorFunctionalTests: XCTestCase {
         XCTAssertFalse(coordinator.uiState.searchVisible)
     }
 
+    func testTaskDraftSurvivesTabChangeAndSavesOnlyOnRequest() async throws {
+        let source = "Title\n\n> - [ ] First\n> - [X] Second\n\nKeep [x] literal."
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        await coordinator.loadDocument(DocumentReference(url: url))
+        let document = try XCTUnwrap(coordinator.documentState.currentDocument)
+        let draft = "前言\n\n" + source
+        coordinator.editSource(draft)
+        let markers = MarkdownBlockParser.parse(draft).flatMap(\.markers)
+        let marker = try XCTUnwrap(markers.last)
+        coordinator.setTask(false, at: marker, in: document.id)
+        let expected = draft.replacingOccurrences(of: "[X] Second", with: "[ ] Second")
+        XCTAssertEqual(coordinator.readerSource, expected)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), source)
+        await coordinator.createNewDocument()
+        coordinator.setTask(true, at: marker, in: document.id)
+        XCTAssertEqual(coordinator.readerSource, "")
+        await coordinator.switchToDocument(at: 0)
+        XCTAssertEqual(coordinator.readerSource, expected)
+        XCTAssertTrue(coordinator.uiState.hasUnsavedChanges)
+        await coordinator.saveEditedContent(coordinator.readerSource)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), expected)
+        XCTAssertFalse(coordinator.uiState.hasUnsavedChanges)
+    }
+
+    func testSavingKeepsLaterTaskEditsAndActiveTab() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try "- [ ] First\r\n- [ ] Second".write(to: url, atomically: true, encoding: .utf8)
+        await coordinator.loadDocument(DocumentReference(url: url))
+        await coordinator.createNewDocument()
+        coordinator.editSource("Another draft")
+        await coordinator.switchToDocument(at: 0)
+        let snapshot = "- [x] First\n- [ ] Second"
+        coordinator.editSource(snapshot)
+        let id = try XCTUnwrap(coordinator.documentState.currentDocument?.id)
+        let marker = try XCTUnwrap(MarkdownBlockParser.parse(snapshot).flatMap(\.markers).last)
+        let edit = Task { @MainActor [coordinator] in
+            coordinator?.setTask(true, at: marker, in: id)
+            await coordinator?.switchToDocument(at: 1)
+        }
+        await coordinator.saveEditedContent(snapshot)
+        await edit.value
+        XCTAssertEqual(coordinator.readerSource, "Another draft")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), snapshot)
+        await coordinator.switchToDocument(at: 0)
+        XCTAssertEqual(coordinator.readerSource, "- [x] First\n- [x] Second")
+        XCTAssertTrue(coordinator.uiState.hasUnsavedChanges)
+    }
+
+    func testRejectedSavePreservesFileAndAllowsRetry() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try "original".write(to: url, atomically: true, encoding: .utf8)
+        await coordinator.loadDocument(DocumentReference(url: url))
+        coordinator.editSource("[bad](javascript:bad)")
+        await coordinator.saveEditedContent(coordinator.readerSource)
+        XCTAssertNotNil(coordinator.saveError)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "original")
+        XCTAssertTrue(coordinator.uiState.hasUnsavedChanges)
+        coordinator.editSource("revised")
+        await coordinator.saveEditedContent(coordinator.readerSource)
+        XCTAssertNil(coordinator.saveError)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "revised")
+    }
+
+    func testSaveRejectsExternalChangeWithoutLosingDraft() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try "original".write(to: url, atomically: true, encoding: .utf8)
+        await coordinator.loadDocument(DocumentReference(url: url))
+        coordinator.editSource("my draft")
+        try "external".write(to: url, atomically: true, encoding: .utf8)
+        await coordinator.saveEditedContent(coordinator.readerSource)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "external")
+        XCTAssertEqual(coordinator.readerSource, "my draft")
+        XCTAssertTrue(coordinator.uiState.hasUnsavedChanges)
+        XCTAssertTrue(coordinator.saveError?.contains("Save As") == true)
+    }
+
     // MARK: - Document Loading
 
     func testLoadDocumentFromFile() async throws {

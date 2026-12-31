@@ -389,3 +389,27 @@ This baseline entry records known application and design changes completed befor
 - Exposed measured row targets to the vertical document reader while keeping horizontal cell navigation local to each table. Source-line selection and Find now bring distant rows into view.
 - Affected: `ResizableMarkdownTable.swift`, `HostedViewer.swift`, `Packaging/Info.plist`, README and `documents/Quality/TABLE_RESIZING_LESSONS_LEARNED.md` v1.0.
 - Validation: reproduced failures in two- and ten-column tables, then passed Unit 215/215, Functional 77/77, Integration 33/33 and Security 25/25. Independent verifier accepted the corrected implementation after 17 focused tests and six separate boundary probes.
+
+## 2026-12-31 — Version 1.3.0 (Build 18, unreleased candidate)
+
+### Feature: Structured Markdown rendering
+
+- Preserved nested and quoted tasks, ordered numbering, code, alerts, table alignment, links, local image previews and breaks across rendering, search, source anchors and translation. Added interactive task drafts and full-height column dividers.
+- Affected: MarkdownBlock, DocumentViewer, MarkdownImage, ResizableMarkdownTable, DocumentTranslationState, ContentLineSynchronizer, SourceEditorView, ContentView, AppStateCoordinator, plist, parser/viewer tests and release runner.
+- Validation: Unit 220/220, Functional 78/78, Integration 37/37, Security 26/26. Independent review rejected save races and external overwrites; not shipped.
+
+## 2026-12-31 — Version 1.3.1 (Build 19, unreleased candidate)
+
+### Fix: Table fitting and session retention
+
+- Sized columns using header and body text with reduced padding. Retained manual settings per open document and table across scroll, tab changes and Save. Preserved CSV line breaks. Added coordinated external-edit detection, save errors and tab-specific completion.
+- Affected: MarkdownBlock, MarkdownParser, DocumentViewer, ResizableMarkdownTable, AppStateCoordinator, ContentView, plist, parser, accessibility, sizing, coordinator and hosted viewer tests.
+- Validation: Unit 222/222, Functional 80/80, Integration 38/38, Security 26/26. Independent probes confirmed full-height drag and width retention but rejected writing before validation; not shipped.
+
+## 2026-12-31 — Version 1.3.2 (Build 20)
+
+### Fix: Validate before saving
+
+- Validate the exact snapshot before replacing any file and check that the source tab remains open. Failed validation preserves both original file and draft, allowing a corrected retry.
+- Affected: AppStateCoordinator, CoordinatorFunctionalTests, Scripts/release-tests.rb, Packaging/Info.plist, README and TABLE_RESIZING_LESSONS_LEARNED v1.1 (v1.0 archived).
+- Validation: Unit 222/222, Functional 81/81, Integration 38/38, Security 27/27. Independent review accepted the corrected implementation after 28 coordinator tests and nine boundary probes.

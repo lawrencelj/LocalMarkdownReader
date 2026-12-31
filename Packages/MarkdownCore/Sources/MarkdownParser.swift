@@ -146,7 +146,7 @@ public actor MarkdownParser {
 
     /// Converts CRLF and lone CR line endings to LF. Returns the input unchanged when
     /// it contains no carriage returns (the common case), avoiding needless allocation.
-    private nonisolated static func normalizedLineEndings(_ text: String) -> String {
+    public nonisolated static func normalizedLineEndings(_ text: String) -> String {
         guard text.contains("\r") else { return text }
         return text
             .replacingOccurrences(of: "\r\n", with: "\n")

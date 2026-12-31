@@ -11,9 +11,8 @@ public struct SourceEditorView: View {
     @Environment(AppStateCoordinator.self) private var coordinator
     @Environment(\.themeManager) private var themeManager
 
-    @State private var editedContent = ""
-    @State private var hasLocalChanges = false
-    @State private var currentDocumentID: UUID?
+    private var editedContent: String { coordinator.readerSource }
+    private var hasLocalChanges: Bool { coordinator.uiState.hasUnsavedChanges }
     // Bumped by the find bar's Replace / Replace All buttons to request one edit.
     @State private var replaceCurrentToken = 0
     @State private var replaceAllToken = 0
@@ -109,7 +108,7 @@ public struct SourceEditorView: View {
 
     private var editorTextView: some View {
         LineNumberEditorWrapper(
-            text: $editedContent,
+            text: Binding(get: { editedContent }, set: { coordinator.editSource($0) }),
             focusedLine: Binding(
                 get: { coordinator.documentState.focusedLine },
                 set: { coordinator.documentState.focusedLine = $0 }
@@ -132,16 +131,6 @@ public struct SourceEditorView: View {
             replaceCurrentToken: replaceCurrentToken,
             replaceAllToken: replaceAllToken
         )
-        .onAppear { syncFromCurrentDocument() }
-        .onChange(of: coordinator.documentState.currentDocument?.id) { _, _ in
-            syncFromCurrentDocument()
-        }
-        .onChange(of: editedContent) { _, _ in
-            let originalContent = coordinator.documentState.currentDocument?.content ?? ""
-            hasLocalChanges = (editedContent != originalContent)
-            coordinator.uiState.editorContent = editedContent
-            coordinator.uiState.hasUnsavedChanges = hasLocalChanges
-        }
     }
 
     // MARK: - Empty State
@@ -163,16 +152,6 @@ public struct SourceEditorView: View {
 
     // MARK: - Actions
 
-    private func syncFromCurrentDocument() {
-        let docID = coordinator.documentState.currentDocument?.id
-        // Always sync when document changes (different ID or after save/reload)
-        currentDocumentID = docID
-        let content = coordinator.documentState.currentDocument?.content ?? ""
-        editedContent = content
-        coordinator.uiState.editorContent = content
-        hasLocalChanges = false
-    }
-
     private func saveChanges() {
         Task { @MainActor in
             if coordinator.currentDocumentRequiresSaveAs {
@@ -180,10 +159,6 @@ public struct SourceEditorView: View {
                 await coordinator.saveEditedContent(editedContent, to: url)
             } else {
                 await coordinator.saveEditedContent(editedContent)
-            }
-
-            if coordinator.documentState.parseError == nil {
-                hasLocalChanges = false
             }
         }
     }
@@ -277,7 +252,6 @@ struct LineNumberEditorWrapper: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = true
         textView.delegate = context.coordinator
         textView.string = text
-        context.coordinator.lastSetText = text
 
         // Configure the built-in line-number gutter
         textView.lineNumberFont = NSFont.monospacedSystemFont(ofSize: lineNumberFontSize, weight: .regular)
@@ -296,8 +270,7 @@ struct LineNumberEditorWrapper: NSViewRepresentable {
         // Text sync
         if !context.coordinator.isEditing {
             let currentText = textView.string
-            if currentText != text && context.coordinator.lastSetText != text {
-                context.coordinator.lastSetText = text
+            if currentText != text {
                 textView.string = text
             }
         }
@@ -382,11 +355,11 @@ struct LineNumberEditorWrapper: NSViewRepresentable {
         textView.scrollRangeToVisible(range)
     }
 
+    @MainActor
     class Coordinator: NSObject, NSTextViewDelegate {
         var parent: LineNumberEditorWrapper
         var isEditing = false
         var lastSyncedLine: Int?
-        var lastSetText = ""
         var lastFindSignature = 0
         var lastReplaceCurrentToken = 0
         var lastReplaceAllToken = 0
@@ -411,7 +384,7 @@ struct LineNumberEditorWrapper: NSViewRepresentable {
         private func updateFocusedLine(_ textView: NSTextView) {
             let cursorLocation = textView.selectedRange().location
             let content = textView.string
-            let prefix = String(content.prefix(cursorLocation))
+            let prefix = (content as NSString).substring(to: min(cursorLocation, content.utf16.count))
             let lineNumber = prefix.components(separatedBy: "\n").count
             if parent.focusedLine != lineNumber {
                 lastSyncedLine = lineNumber

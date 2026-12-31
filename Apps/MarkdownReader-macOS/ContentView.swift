@@ -26,6 +26,14 @@ struct ContentView: View {
             }
         }
         .toolbar { mainToolbar }
+        .alert("Save failed", isPresented: Binding(
+            get: { coordinator.saveError != nil },
+            set: { if !$0 { coordinator.saveError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            SwiftUI.Text(coordinator.saveError ?? "")
+        }
         .onOpenURL { url in
             loadSelectedURLs([url])
         }
@@ -229,6 +237,11 @@ struct ContentView: View {
             Image(systemName: "doc.text")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+            if coordinator.hasDraft(for: doc) {
+                Circle().fill(.orange).frame(width: 7, height: 7)
+                    .help("Modified — press ⌘S to save")
+                    .accessibilityLabel("Unsaved changes")
+            }
             Text(doc.reference.url.lastPathComponent)
                 .font(.caption)
                 .lineLimit(1)

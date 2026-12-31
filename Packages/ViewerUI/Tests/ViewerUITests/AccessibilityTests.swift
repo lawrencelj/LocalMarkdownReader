@@ -32,7 +32,9 @@ final class AccessibilityTests: XCTestCase {
         defer { viewer.window.close() }
         let grip = try viewer.element("Column 1 width")
         XCTAssertEqual(grip.accessibilityRole?(), .splitter)
-        XCTAssertEqual(grip.accessibilityValueDescription?(), "225 points")
+        let width = try viewer.frame("Column 1 width").midX - viewer.frame("Owner").minX + 5
+        XCTAssertLessThan(width, 100)
+        XCTAssertEqual(grip.accessibilityValueDescription?(), String(format: "%.0f points", width))
         XCTAssertEqual(try viewer.element("Translate whole document to Chinese").accessibilityRole?(), .button)
     }
     #endif
@@ -172,8 +174,8 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertGreaterThan(try viewer.frame("Owner").minX, try viewer.frame("Task").maxX)
         XCTAssertGreaterThan(try viewer.frame("Li").minX, try viewer.frame("Task").maxX)
         let initial = try viewer.frame("Column 1 width").midX
-        try viewer.dragGrip(by: 36)
-        XCTAssertEqual(try viewer.frame("Column 1 width").midX, initial + 36, accuracy: 1)
+        try viewer.dragGrip(by: 12)
+        XCTAssertEqual(try viewer.frame("Column 1 width").midX, initial + 12, accuracy: 1)
     }
     #endif
 

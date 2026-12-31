@@ -130,7 +130,8 @@ struct TranslationCache {
     /// which collides; v3 keys by `MarkdownBlock.id`. Older files are simply never
     /// read (a different suffix), so a stale cache re-translates instead of
     /// decoding into the wrong shape.
-    private static let formatVersion = "v3"
+    // v4 preserves nested containers and translates each list row separately.
+    private static let formatVersion = "v4"
 
     private let directory: URL
 

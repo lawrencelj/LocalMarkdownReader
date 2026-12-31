@@ -127,7 +127,8 @@ final class DocumentViewerTests: XCTestCase {
         XCTAssertTrue(grip.accessibilityPerformIncrement?() == true)
         viewer.layout()
         XCTAssertEqual(try viewer.frame("Task").minX, initial + 16, accuracy: 1)
-        XCTAssertEqual(grip.accessibilityValueDescription?(), "241 points")
+        let width = try viewer.frame("Column 1 width").midX - viewer.frame("Owner").minX + 5
+        XCTAssertEqual(grip.accessibilityValueDescription?(), String(format: "%.0f points", width))
         XCTAssertTrue(grip.accessibilityPerformDecrement?() == true)
         viewer.layout()
         XCTAssertEqual(try viewer.frame("Task").minX, initial, accuracy: 1)

@@ -47,7 +47,7 @@ abort "Unmapped or missing test classes: #{missing}" unless missing.empty?
 failed = []
 suites.each do |suite, names|
   filter = "\\.(#{names.join('|')})/"
-  filter += '|/test(SecurityValidation|InvalidRegexFailsClosed|InvalidRegexReportsInvalidWithoutMutating)$' if suite == 'Security'
+  filter += '|/test(SecurityValidation|InvalidRegexFailsClosed|InvalidRegexReportsInvalidWithoutMutating|LocalImageBoundary|RejectedSavePreservesFileAndAllowsRetry)$' if suite == 'Security'
   expected = inventory.grep(Regexp.new(filter)).sort
   command = ['swift', 'test', '--skip-build', '--filter', filter]
   log, status = Open3.capture2e(*command)

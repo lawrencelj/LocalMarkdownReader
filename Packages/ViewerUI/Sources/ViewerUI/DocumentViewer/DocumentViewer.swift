@@ -24,6 +24,8 @@ import SwiftUI
 public struct DocumentViewer: View {
     @Environment(AppStateCoordinator.self) private var coordinator
     @Environment(\.themeManager) private var themeManager
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.markdownImageDocument) private var imageDocument
 
     #if os(macOS)
         @State private var translationConfiguration: TranslationSession.Configuration?
@@ -128,6 +130,8 @@ public struct DocumentViewer: View {
                 // identity prevents SwiftUI from reusing the completed first session
                 // when a second document is opened.
                 markdownDocumentContent
+                    .environment(\.markdownImageDocument, document.reference.url)
+                    .environment(\.tableDocumentID, document.id)
                     .id("translation-document-\(document.id.uuidString)")
             }
         }
@@ -148,6 +152,20 @@ public struct DocumentViewer: View {
                             .padding(.vertical, 24)
                     }
                     .background(themeManager.color(for: .background))
+                    .environment(\.openURL, OpenURLAction { url in
+                        if url.scheme == nil, let fragment = url.fragment {
+                            let slug = fragment.removingPercentEncoding ?? fragment
+                            let headings = parseBlocks(coordinator.readerSource)
+                            if let target = headings.first(where: {
+                                guard case .heading = $0.kind else { return false }
+                                return $0.plainText.lowercased().replacingOccurrences(of: " ", with: "-") == slug.lowercased()
+                            }) {
+                                proxy.scrollTo(target.anchorID, anchor: .top)
+                            }
+                            return .handled
+                        }
+                        return .systemAction
+                    })
                     .onChange(of: coordinator.documentState.scrollToHeadingID) { _, headingID in
                         if let headingID {
                             withAnimation(.easeInOut(duration: 0.3)) {
@@ -176,6 +194,11 @@ public struct DocumentViewer: View {
             }
         }
         #if os(macOS)
+        .onChange(of: coordinator.readerSource) { _, _ in
+            if translationState.isShowingChinese || translationState.isTranslating { resetTranslation() }
+        }
+        .onChange(of: translationState.isShowingChinese) { _, _ in recomputeContentFind() }
+        .onChange(of: translationState.isTranslating) { _, _ in recomputeContentFind() }
         .translationTask(translationConfiguration) { session in
             await translateDocument(using: session)
         }
@@ -259,7 +282,8 @@ public struct DocumentViewer: View {
 
         private func toggleTranslation() {
             guard translationState.toggle() == .startTranslation else { return }
-            guard let content = coordinator.documentState.currentDocument?.content else {
+            let content = coordinator.readerSource
+            guard coordinator.documentState.currentDocument != nil else {
                 translationState.fail(with: "No document is available to translate.")
                 return
             }
@@ -314,12 +338,13 @@ public struct DocumentViewer: View {
         @MainActor
         private func translateDocument(using session: TranslationSession) async {
             let requestID = translationRequestID
-            guard let content = coordinator.documentState.currentDocument?.content else {
+            let content = coordinator.readerSource
+            guard coordinator.documentState.currentDocument != nil else {
                 translationState.fail(with: "No document is available to translate.")
                 return
             }
 
-            let requests = MarkdownBlockParser.parse(content).flatMap { block in
+            let requests = parseBlocks(content).flatMap { block in
                 translationUnits(in: block).map { unit in
                     TranslationSession.Request(sourceText: unit.text, clientIdentifier: unit.key)
                 }
@@ -415,9 +440,10 @@ public struct DocumentViewer: View {
                 return units
 
             case .unorderedList, .orderedList:
-                let text = block.listItems.map { $0.plainText }.joined(separator: "\n")
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-                return [(key: TranslationKey.block(id: block.id), text: text)]
+                return block.listItems.enumerated().compactMap { index, item in
+                    guard !item.plainText.isEmpty else { return nil }
+                    return ("b\(block.id)-item-\(index)", item.plainText)
+                }
 
             default:
                 let text = block.plainText
@@ -429,8 +455,8 @@ public struct DocumentViewer: View {
 
     /// Applies an active Chinese translation to a block by substituting its text.
     ///
-    /// Mirrors `translationUnits(in:)`: headings/paragraphs/blockquotes and lists
-    /// are replaced wholesale, tables are replaced cell by cell (each cell keeps
+    /// Mirrors `translationUnits(in:)`: prose is translated by block, lists by
+    /// item, and tables cell by cell (each cell keeps
     /// its English text until its own translation arrives), and code blocks and
     /// thematic breaks are always left in the source language.
     private func displayedBlock(_ block: MarkdownBlock) -> MarkdownBlock {
@@ -464,33 +490,19 @@ public struct DocumentViewer: View {
                     rows.append(cells)
                 }
                 guard didTranslateAnyCell else { return block }
-                return MarkdownBlock(
-                    id: block.id,
-                    kind: block.kind,
-                    sourceLine: block.sourceLine,
-                    tableRows: rows
-                )
+                return block.replacingText(rows: rows)
 
             case .unorderedList, .orderedList:
-                guard let translated = translationState
-                    .translatedBlocks[TranslationKey.block(id: block.id)] else { return block }
-                let items = translated.components(separatedBy: "\n").map { [InlineRun(text: $0)] }
-                return MarkdownBlock(
-                    id: block.id,
-                    kind: block.kind,
-                    sourceLine: block.sourceLine,
-                    listItems: items
-                )
+                let items = block.listItems.enumerated().map { index, item in
+                    guard let text = translationState.translatedBlocks["b\(block.id)-item-\(index)"] else { return item }
+                    return [InlineRun(text: text)]
+                }
+                return block.replacingText(items: items)
 
             default:
                 guard let translated = translationState
                     .translatedBlocks[TranslationKey.block(id: block.id)] else { return block }
-                return MarkdownBlock(
-                    id: block.id,
-                    kind: block.kind,
-                    sourceLine: block.sourceLine,
-                    runs: [InlineRun(text: translated)]
-                )
+                return block.replacingText(runs: [InlineRun(text: translated)])
             }
         #else
             return block
@@ -499,8 +511,8 @@ public struct DocumentViewer: View {
 
     /// Renders the markdown content with proper formatting
     private var formattedContent: some View {
-        let rawContent = coordinator.documentState.currentDocument?.content ?? ""
-        let blocks = MarkdownBlockParser.parse(rawContent)
+        let rawContent = coordinator.readerSource
+        let blocks = parseBlocks(rawContent)
         let showNumbers = coordinator.uiState.showLineNumbers
 
         return LazyVStack(alignment: .leading, spacing: 0) {
@@ -724,8 +736,7 @@ public struct DocumentViewer: View {
 
     /// Finds the rendered row anchor corresponding to a source-editor line.
     private func contentLineAnchor(for line: Int) -> String? {
-        let content = coordinator.documentState.currentDocument?.content ?? ""
-        let blocks = MarkdownBlockParser.parse(content)
+        let blocks = parseBlocks(coordinator.readerSource)
         guard let sourceLine = ContentLineSynchronizer.renderedAnchorLine(for: line, in: blocks) else {
             return nil
         }
@@ -740,20 +751,36 @@ public struct DocumentViewer: View {
         showNumbers: Bool,
         nextBlockSourceLine: Int? = nil
     ) -> some View {
-        switch block.kind {
-        case .unorderedList:
-            listBlockView(block, showNumbers: showNumbers, ordered: false)
-        case .orderedList:
-            listBlockView(block, showNumbers: showNumbers, ordered: true)
-        case .table:
-            tableBlockView(block, showNumbers: showNumbers)
-        default:
-            singleBlockRow(
-                block,
-                showNumbers: showNumbers,
-                nextBlockSourceLine: nextBlockSourceLine
-            )
+        let tint: Color = switch block.alert {
+        case "Tip": .green
+        case "Important": .purple
+        case "Warning": .orange
+        case "Caution": .red
+        default: .accentColor
         }
+        HStack(alignment: .top, spacing: 10) {
+            ForEach(0..<min(block.quoteDepth, 12), id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(tint.opacity(0.7))
+                    .frame(width: 3)
+            }
+            switch block.kind {
+            case .unorderedList, .orderedList:
+                listBlockView(block, showNumbers: showNumbers)
+            case .table:
+                tableBlockView(block, showNumbers: showNumbers)
+            default:
+                VStack(alignment: .leading, spacing: 2) {
+                    if let alert = block.alert {
+                        Label(alert, systemImage: alert == "Warning" || alert == "Caution"
+                              ? "exclamationmark.triangle" : "info.circle")
+                            .font(.headline).foregroundStyle(tint).padding(.leading, 8)
+                    }
+                    singleBlockRow(block, showNumbers: showNumbers, nextBlockSourceLine: nextBlockSourceLine)
+                }
+            }
+        }
+        .padding(.leading, CGFloat(min(block.indentation, 12)) * 24)
     }
 
     private func singleBlockRow(
@@ -783,6 +810,7 @@ public struct DocumentViewer: View {
             }
 
             blockContent(block)
+                .id(block.anchorID)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 8)
@@ -796,10 +824,11 @@ public struct DocumentViewer: View {
     }
 
     /// Renders each list item as its own row with individual line shading
-    private func listBlockView(_ block: MarkdownBlock, showNumbers: Bool, ordered: Bool) -> some View {
+    private func listBlockView(_ block: MarkdownBlock, showNumbers: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(block.listItems.enumerated()), id: \.offset) { itemIdx, item in
-                let lineNum = block.sourceLine + itemIdx
+                let lineNum = block.itemLine(itemIdx)
+                let marker = block.markers[itemIdx]
                 let rowIndex = block.id + itemIdx
                 HStack(alignment: .top, spacing: 0) {
                     if showNumbers {
@@ -817,16 +846,25 @@ public struct DocumentViewer: View {
                     }
 
                     HStack(alignment: .top, spacing: 8) {
-                        if ordered {
-                            Text("\(itemIdx + 1).")
+                        if let number = marker.number {
+                            Text("\(number).")
                                 .font(.system(size: 15 * themeManager.fontSizeMultiplier))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 24, alignment: .trailing)
-                        } else {
-                            Text("•")
-                                .font(.system(size: 15 * themeManager.fontSizeMultiplier))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 16, alignment: .center)
+                                .frame(minWidth: 24, alignment: .trailing)
+                        }
+                        if let checked = marker.checked, let document = coordinator.documentState.currentDocument {
+                            Toggle(item.plainText, isOn: Binding(
+                                get: { checked },
+                                set: { coordinator.setTask($0, at: marker, in: document.id) }
+                            ))
+                            #if os(macOS)
+                            .toggleStyle(.checkbox)
+                            #endif
+                            .labelsHidden()
+                            .accessibilityLabel("Task: \(item.plainText)")
+                            .disabled(coordinator.documentState.isCompareMode || document.format != .markdown)
+                        } else if marker.number == nil {
+                            Text("•").foregroundStyle(.secondary).frame(width: 16)
                         }
                         Text(attributed(item, segID: "seg-\(block.id)-\(itemIdx)"))
                             .font(.system(size: 15 * themeManager.fontSizeMultiplier))
@@ -885,6 +923,7 @@ public struct DocumentViewer: View {
 
         return Text(attributed(runs, segID: segID))
             .font(.system(size: fontSize * themeManager.fontSizeMultiplier, weight: weight))
+            .accessibilityAddTraits(.isHeader)
             .foregroundStyle(themeManager.color(for: .primary))
             .padding(.top, topPad)
             .padding(.bottom, 6)
@@ -893,7 +932,28 @@ public struct DocumentViewer: View {
 
     // MARK: - Paragraph
 
+    @ViewBuilder
     private func paragraphView(_ runs: [InlineRun], segID: String? = nil) -> some View {
+        #if os(macOS)
+        if runs.count == 1, let run = runs.first, let source = run.imageSource,
+           !coordinator.contentFind.isVisible {
+            let picture = MarkdownImage(source: source, alt: run.text, document: imageDocument)
+                .padding(.vertical, 6)
+            if let link = run.link, let url = URL(string: link),
+               ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+                Link(destination: url) { picture }
+            } else {
+                picture
+            }
+        } else {
+            paragraphText(runs, segID: segID)
+        }
+        #else
+        paragraphText(runs, segID: segID)
+        #endif
+    }
+
+    private func paragraphText(_ runs: [InlineRun], segID: String?) -> some View {
         // Rendered as a single Text (newlines preserved) so the whole paragraph is one
         // find segment; per-line splitting would fragment match indexing.
         Text(attributed(runs, segID: segID))
@@ -907,6 +967,22 @@ public struct DocumentViewer: View {
 
     // MARK: - Code Block
 
+    private func highlightedCode(_ text: String, language: String?, segID: String?) -> AttributedString {
+        var result = AttributedString(text)
+        #if os(macOS)
+        if text.utf8.count <= 64_000, let name = language?.split(whereSeparator: \.isWhitespace).first?.lowercased(),
+           let syntax = ProgrammingLanguage.allCases.first(where: {
+               $0.rawValue.lowercased() == name || $0.fileExtensions.contains(name)
+           }) {
+            result = SyntaxHighlighter.shared.highlightToAttributedString(
+                code: text, language: syntax, theme: colorScheme == .dark ? .githubDark : .github,
+                fontSize: 13 * themeManager.fontSizeMultiplier)
+        }
+        #endif
+        if let segID { applyContentFindHighlight(&result, segID: segID) }
+        return result
+    }
+
     private func codeBlockView(_ text: String, language: String?, segID: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let lang = language, !lang.isEmpty {
@@ -918,7 +994,7 @@ public struct DocumentViewer: View {
                     .padding(.bottom, 4)
             }
 
-            Text(segID.map { findHighlightedPlain(text, segID: $0) } ?? AttributedString(text))
+            Text(highlightedCode(text, language: language, segID: segID))
                 .font(.system(size: 13 * themeManager.fontSizeMultiplier, design: .monospaced))
                 .foregroundStyle(themeManager.color(for: .primary))
                 .padding(12)
@@ -960,8 +1036,10 @@ public struct DocumentViewer: View {
         }
         return ResizableMarkdownTable(
             rows: rows,
+            alignments: block.alignments,
             sourceLine: block.sourceLine,
             blockID: block.id,
+            tableIndex: block.tableIndex,
             showNumbers: showNumbers,
             focusedLine: Binding(
                 get: { coordinator.documentState.focusedLine },
@@ -994,7 +1072,8 @@ public struct DocumentViewer: View {
             if run.isStrikethrough {
                 piece.strikethroughStyle = .single
             }
-            if let link = run.link, let url = URL(string: link) {
+            if let link = run.link, let url = URL(string: link),
+               ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") || link.hasPrefix("#") {
                 piece.foregroundColor = .blue
                 piece.underlineStyle = .single
                 piece.link = url
@@ -1045,7 +1124,7 @@ public struct DocumentViewer: View {
         .onChange(of: coordinator.contentFind.query) { _, _ in recomputeContentFind() }
         .onChange(of: coordinator.contentFind.options) { _, _ in recomputeContentFind() }
         .onChange(of: coordinator.contentFind.currentIndex) { _, _ in updateContentFindCurrent() }
-        .onChange(of: coordinator.documentState.currentDocument?.content) { _, _ in
+        .onChange(of: coordinator.readerSource) { _, _ in
             if coordinator.contentFind.isVisible {
                 recomputeContentFind()
             }
@@ -1098,7 +1177,7 @@ public struct DocumentViewer: View {
         }
         find.regexInvalid = false
 
-        let content = coordinator.documentState.currentDocument?.content ?? ""
+        let content = coordinator.readerSource
         var segments: [FindSegment] = []
         var running = 0
         for segment in contentFindSegments(content) {
@@ -1147,7 +1226,8 @@ public struct DocumentViewer: View {
         }
 
         var segments: [(id: String, anchorID: String, plain: String)] = []
-        for block in MarkdownBlockParser.parse(content) {
+        for original in parseBlocks(content) {
+            let block = displayedBlock(original)
             switch block.kind {
             case .heading, .paragraph, .blockquote:
                 segments.append((id: "seg-\(block.id)", anchorID: block.anchorID, plain: block.plainText))
@@ -1155,7 +1235,8 @@ public struct DocumentViewer: View {
                 segments.append((id: "seg-\(block.id)", anchorID: block.anchorID, plain: block.code))
             case .unorderedList, .orderedList:
                 for (itemIdx, item) in block.listItems.enumerated() {
-                    segments.append((id: "seg-\(block.id)-\(itemIdx)", anchorID: block.anchorID, plain: item.plainText))
+                    segments.append((id: "seg-\(block.id)-\(itemIdx)",
+                                     anchorID: "content-line-\(block.itemLine(itemIdx))", plain: item.plainText))
                 }
             case .table:
                 for (rowIdx, row) in block.tableRows.enumerated() {
@@ -1181,14 +1262,19 @@ public struct DocumentViewer: View {
             VStack(spacing: 0) {
                 compareHeader(title: coordinator.documentState.currentDocument?.title ?? "Document 1")
                 ScrollView {
-                    compareRendered(coordinator.documentState.currentDocument?.content ?? "")
+                    compareRendered(coordinator.readerSource, format: coordinator.documentState.currentDocument?.format)
+                        .environment(\.markdownImageDocument, coordinator.documentState.currentDocument?.reference.url)
+                        .environment(\.tableDocumentID, coordinator.documentState.currentDocument?.id)
                         .id(coordinator.documentState.currentDocument?.id)
                 }
             }
             VStack(spacing: 0) {
                 compareHeader(title: coordinator.documentState.compareDocument?.title ?? "Document 2")
                 ScrollView {
-                    compareRendered(coordinator.documentState.compareDocument?.content ?? "")
+                    compareRendered(coordinator.documentState.compareDocument?.content ?? "",
+                                    format: coordinator.documentState.compareDocument?.format)
+                        .environment(\.markdownImageDocument, coordinator.documentState.compareDocument?.reference.url)
+                        .environment(\.tableDocumentID, coordinator.documentState.compareDocument?.id)
                         .id(coordinator.documentState.compareDocument?.id)
                 }
             }
@@ -1204,8 +1290,12 @@ public struct DocumentViewer: View {
         .background(Color.gray.opacity(0.1))
     }
 
-    private func compareRendered(_ content: String) -> some View {
-        let blocks = MarkdownBlockParser.parse(content)
+    private func parseBlocks(_ content: String) -> [MarkdownBlock] {
+        MarkdownBlockParser.parse(content, format: coordinator.documentState.currentDocument?.format ?? .markdown)
+    }
+
+    private func compareRendered(_ content: String, format: DocumentFormat?) -> some View {
+        let blocks = MarkdownBlockParser.parse(content, format: format ?? .markdown)
         return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(blocks) { block in
                 blockView(block, showNumbers: false)

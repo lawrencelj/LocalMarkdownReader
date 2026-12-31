@@ -25,6 +25,7 @@ public struct InlineRun: Sendable, Equatable {
     public var isCode: Bool
     public var isStrikethrough: Bool
     public var link: String?
+    public var imageSource: String?
 
     public init(
         text: String,
@@ -32,7 +33,8 @@ public struct InlineRun: Sendable, Equatable {
         isItalic: Bool = false,
         isCode: Bool = false,
         isStrikethrough: Bool = false,
-        link: String? = nil
+        link: String? = nil,
+        imageSource: String? = nil
     ) {
         self.text = text
         self.isBold = isBold
@@ -40,6 +42,7 @@ public struct InlineRun: Sendable, Equatable {
         self.isCode = isCode
         self.isStrikethrough = isStrikethrough
         self.link = link
+        self.imageSource = imageSource
     }
 }
 
@@ -52,7 +55,26 @@ public extension Array where Element == InlineRun {
 
 // MARK: - Markdown Block
 
-/// A top-level renderable block with its source location.
+/// Layout is separate from text so translating or highlighting cannot renumber items.
+public struct ListMarker: Sendable, Equatable {
+    public let line: Int
+    public let depth: Int
+    public let number: Int?
+    public let checked: Bool?
+
+    /// Only match the leading list marker, never a later "[x]" in prose.
+    public static func taskIndex(in line: Substring) -> String.Index? {
+        let pattern = #"^[ \t>]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+\[[ xX\t]\](?=[ \t]|$)"#
+        guard let match = line.range(of: pattern, options: .regularExpression) else { return nil }
+        return line.index(match.upperBound, offsetBy: -2)
+    }
+}
+
+public enum MarkdownAlignment: Sendable, Equatable {
+    case left, center, right
+}
+
+/// A renderable block with its source location.
 public struct MarkdownBlock: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case heading(level: Int)
@@ -79,6 +101,12 @@ public struct MarkdownBlock: Sendable, Equatable, Identifiable {
     public let listItems: [[InlineRun]]
     /// Rows → cells → runs for `table` (row 0 is the header row).
     public let tableRows: [[[InlineRun]]]
+    public fileprivate(set) var markers: [ListMarker] = []
+    public fileprivate(set) var alignments: [MarkdownAlignment?] = []
+    public fileprivate(set) var tableIndex = 0
+    public fileprivate(set) var quoteDepth = 0
+    public fileprivate(set) var alert: String?
+    public fileprivate(set) var indentation = 0
 
     public init(
         id: Int,
@@ -96,6 +124,23 @@ public struct MarkdownBlock: Sendable, Equatable, Identifiable {
         self.code = code
         self.listItems = listItems
         self.tableRows = tableRows
+    }
+
+    public func itemLine(_ index: Int) -> Int {
+        markers.indices.contains(index) ? markers[index].line : sourceLine + index
+    }
+
+    public func replacingText(runs: [InlineRun]? = nil, items: [[InlineRun]]? = nil,
+                              rows: [[[InlineRun]]]? = nil) -> Self {
+        var block = Self(id: id, kind: kind, sourceLine: sourceLine, runs: runs ?? self.runs,
+                         code: code, listItems: items ?? listItems, tableRows: rows ?? tableRows)
+        block.markers = markers
+        block.alignments = alignments
+        block.tableIndex = tableIndex
+        block.indentation = indentation
+        block.quoteDepth = quoteDepth
+        block.alert = alert
+        return block
     }
 
     /// Marker-free plain text of the block's primary inline content.
@@ -134,28 +179,104 @@ public struct MarkdownBlock: Sendable, Equatable, Identifiable {
 // MARK: - Parser
 
 /// Parses markdown into `[MarkdownBlock]` using swift-markdown's AST.
-public enum MarkdownBlockParser {
+public struct MarkdownBlockParser {
+    private let softBreak: String
+
     /// Parse `content` into top-level blocks.
     ///
     /// Input: LF-normalized markdown/plain text (any length).
     /// Output: blocks in document order, each with a 1-based `sourceLine`.
-    public static func parse(_ content: String) -> [MarkdownBlock] {
+    public static func parse(_ content: String, format: DocumentFormat = .markdown) -> [MarkdownBlock] {
+        MarkdownBlockParser(softBreak: format == .plainText ? "\n" : " ").parseBlocks(content)
+    }
+
+    private func parseBlocks(_ content: String) -> [MarkdownBlock] {
         guard !content.isEmpty else { return [] }
-        let document = Document(parsing: content)
+        let document = Document(parsing: content, options: [.disableSmartOpts])
+        let lines = content.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
         var blocks: [MarkdownBlock] = []
         for child in document.children {
-            if let block = makeBlock(from: child, id: blocks.count) {
-                blocks.append(block)
-            }
+            append(child, depth: 0, quotes: 0, lines: lines, into: &blocks)
+        }
+        // Source-line and block offsets move when prose above a table is edited.
+        var tableIndex = 0
+        for i in blocks.indices where blocks[i].kind == .table {
+            blocks[i].tableIndex = tableIndex
+            tableIndex += 1
         }
         return blocks
     }
 
-    private static func sourceLine(of markup: Markup) -> Int {
+    // Preserve source order, including nested containers and continuation paragraphs.
+    private func append(_ node: Markup, depth: Int, quotes: Int, lines: [Substring],
+                               into blocks: inout [MarkdownBlock]) {
+        if node is BlockQuote {
+            for (index, child) in node.children.enumerated() {
+                if index == 0, let paragraph = child as? Paragraph,
+                   let label = (paragraph.child(at: 0) as? Markdown.Text)?.string.uppercased(),
+                   ["[!NOTE]", "[!TIP]", "[!IMPORTANT]", "[!WARNING]", "[!CAUTION]"].contains(label),
+                   paragraph.childCount == 1 || paragraph.child(at: 1) is SoftBreak || paragraph.child(at: 1) is LineBreak {
+                    let content = inlineRuns(of: paragraph, skipping: 2)
+                    var alert = MarkdownBlock(id: blocks.count, kind: .paragraph,
+                                              sourceLine: sourceLine(of: child), runs: content)
+                    alert.alert = String(label.dropFirst(2).dropLast()).capitalized
+                    alert.quoteDepth = quotes + 1
+                    alert.indentation = depth
+                    blocks.append(alert)
+                    continue
+                }
+                append(child, depth: depth, quotes: quotes + 1, lines: lines, into: &blocks)
+            }
+        } else if node is OrderedList || node is UnorderedList {
+            let start = (node as? OrderedList).map { Int($0.startIndex) }
+            var items: [[InlineRun]] = []
+            var markers: [ListMarker] = []
+            func flush() {
+                guard let first = markers.first else { return }
+                var block = MarkdownBlock(id: blocks.count, kind: start == nil ? .unorderedList : .orderedList,
+                                          sourceLine: first.line, listItems: items)
+                block.markers = markers
+                block.quoteDepth = quotes
+                block.indentation = depth
+                blocks.append(block)
+                markers.removeAll()
+                items.removeAll()
+            }
+            for (index, child) in node.children.enumerated() {
+                guard let item = child as? ListItem else { continue }
+                let line = sourceLine(of: item)
+                let first = item.child(at: 0) as? Paragraph
+                var content = first.map { inlineRuns(of: $0) } ?? []
+                var checked = item.checkbox.map { $0 == .checked }
+                // cmark can leave the literal task prefix inside a quoted list.
+                if checked == nil, lines.indices.contains(line - 1),
+                   let index = ListMarker.taskIndex(in: lines[line - 1]),
+                   let text = content.first?.text, !content[0].isCode, content[0].link == nil,
+                   let prefix = text.range(of: #"^\[[ xX\t]\](?:[ \t]+|$)"#, options: .regularExpression) {
+                    checked = lines[line - 1][index].lowercased() == "x"
+                    content[0].text.removeSubrange(prefix)
+                    if content[0].text.isEmpty { content.removeFirst() }
+                }
+                markers.append(ListMarker(line: line, depth: depth, number: start.map { $0 + index }, checked: checked))
+                items.append(content)
+                for body in item.children.dropFirst(first == nil ? 0 : 1) {
+                    flush()
+                    append(body, depth: depth + 1, quotes: quotes, lines: lines, into: &blocks)
+                }
+            }
+            flush()
+        } else if var block = makeBlock(from: node, id: blocks.count) {
+            block.quoteDepth = quotes
+            block.indentation = depth
+            blocks.append(block)
+        }
+    }
+
+    private func sourceLine(of markup: Markup) -> Int {
         markup.range?.lowerBound.line ?? 1
     }
 
-    private static func makeBlock(from markup: Markup, id: Int) -> MarkdownBlock? {
+    private func makeBlock(from markup: Markup, id: Int) -> MarkdownBlock? {
         let line = sourceLine(of: markup)
 
         switch markup {
@@ -188,37 +309,17 @@ public enum MarkdownBlockParser {
                 code: code
             )
 
-        case let blockQuote as BlockQuote:
-            return MarkdownBlock(
-                id: id,
-                kind: .blockquote,
-                sourceLine: line,
-                runs: blockRuns(of: blockQuote)
-            )
-
-        case let list as UnorderedList:
-            return MarkdownBlock(
-                id: id,
-                kind: .unorderedList,
-                sourceLine: line,
-                listItems: listItemRuns(of: list)
-            )
-
-        case let list as OrderedList:
-            return MarkdownBlock(
-                id: id,
-                kind: .orderedList,
-                sourceLine: line,
-                listItems: listItemRuns(of: list)
-            )
-
         case let table as Table:
-            return MarkdownBlock(
-                id: id,
-                kind: .table,
-                sourceLine: line,
-                tableRows: tableCellRuns(of: table)
-            )
+            var block = MarkdownBlock(id: id, kind: .table, sourceLine: line, tableRows: tableCellRuns(of: table))
+            block.alignments = table.columnAlignments.map { alignment in
+                switch alignment {
+                case .left: return .left
+                case .center: return .center
+                case .right: return .right
+                case nil: return nil
+                }
+            }
+            return block
 
         case is ThematicBreak:
             return MarkdownBlock(id: id, kind: .thematicBreak, sourceLine: line)
@@ -227,6 +328,7 @@ public enum MarkdownBlockParser {
             // Render raw HTML blocks as plain paragraph text (the reader does not
             // execute HTML). Keeps otherwise-invisible content visible.
             let text = html.rawHTML.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.hasPrefix("<!--"), text.hasSuffix("-->") { return nil }
             guard !text.isEmpty else { return nil }
             return MarkdownBlock(id: id, kind: .paragraph, sourceLine: line, runs: [InlineRun(text: text)])
 
@@ -241,9 +343,9 @@ public enum MarkdownBlockParser {
     // MARK: Inline extraction
 
     /// Runs for a single inline-containing block (heading / paragraph).
-    private static func inlineRuns(of markup: Markup) -> [InlineRun] {
+    private func inlineRuns(of markup: Markup, skipping: Int = 0) -> [InlineRun] {
         var runs: [InlineRun] = []
-        for child in markup.children {
+        for child in markup.children.dropFirst(skipping) {
             appendRuns(
                 from: child,
                 into: &runs,
@@ -254,40 +356,44 @@ public enum MarkdownBlockParser {
                 link: nil
             )
         }
-        return coalesce(runs)
+        return coalesce(runs).flatMap { detectLinks(in: $0) }
     }
 
-    /// Runs for a blockquote: concatenate child block runs, newline-separated.
-    private static func blockRuns(of markup: Markup) -> [InlineRun] {
-        var runs: [InlineRun] = []
-        for (index, child) in markup.children.enumerated() {
-            if index > 0 {
-                runs.append(InlineRun(text: "\n"))
+    // swift-markdown parses explicit links but doesn't enable GFM bare autolinks.
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    private func detectLinks(in run: InlineRun) -> [InlineRun] {
+        guard !run.isCode, run.link == nil, run.imageSource == nil,
+              run.text.contains(".") || run.text.contains("@"), let detector = Self.detector else { return [run] }
+        var parts: [InlineRun] = []
+        var cursor = run.text.startIndex
+        let text = run.text
+        for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range, in: text), let url = match.url,
+                  let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { continue }
+            let label = String(text[range])
+            guard scheme == "mailto" || label.lowercased().hasPrefix("www.") || label.contains("://") else { continue }
+            if cursor < range.lowerBound {
+                var prefix = run
+                prefix.text = String(text[cursor..<range.lowerBound])
+                parts.append(prefix)
             }
-            if child is Paragraph || child is Heading {
-                runs.append(contentsOf: inlineRuns(of: child))
-            } else {
-                runs.append(contentsOf: blockRuns(of: child))
-            }
+            var link = run
+            link.text = label
+            link.link = url.absoluteString
+            parts.append(link)
+            cursor = range.upperBound
         }
-        return coalesce(runs)
-    }
-
-    private static func listItemRuns(of list: Markup) -> [[InlineRun]] {
-        var items: [[InlineRun]] = []
-        for case let item as ListItem in list.children {
-            // Use the item's first paragraph as its text (flat-list behavior,
-            // matching the previous renderer). Nested blocks are ignored here.
-            if let paragraph = item.children.compactMap({ $0 as? Paragraph }).first {
-                items.append(inlineRuns(of: paragraph))
-            } else {
-                items.append([InlineRun(text: plainText(of: item))])
-            }
+        guard !parts.isEmpty else { return [run] }
+        if cursor < text.endIndex {
+            var suffix = run
+            suffix.text = String(text[cursor...])
+            parts.append(suffix)
         }
-        return items
+        return parts
     }
 
-    private static func tableCellRuns(of table: Table) -> [[[InlineRun]]] {
+    private func tableCellRuns(of table: Table) -> [[[InlineRun]]] {
         var rows: [[[InlineRun]]] = []
         rows.append(table.head.cells.map { inlineRuns(of: $0) })
         for row in table.body.rows {
@@ -297,7 +403,7 @@ public enum MarkdownBlockParser {
     }
 
     /// Depth-first inline walk, accumulating styling from wrapping markup.
-    private static func appendRuns(
+    private func appendRuns(
         from markup: Markup,
         into runs: inout [InlineRun],
         bold: Bool,
@@ -326,18 +432,14 @@ public enum MarkdownBlockParser {
                 link: link
             ))
         case let inlineHTML as InlineHTML:
-            runs.append(InlineRun(
-                text: inlineHTML.rawHTML,
-                isBold: bold,
-                isItalic: italic,
-                isCode: code,
-                isStrikethrough: strike,
-                link: link
-            ))
+            let html = inlineHTML.rawHTML
+            if html.lowercased().range(of: #"^<br\s*/?>$"#, options: .regularExpression) != nil {
+                runs.append(InlineRun(text: "\n"))
+            } else if !html.hasPrefix("<!--") {
+                runs.append(InlineRun(text: html, isBold: bold, isItalic: italic, link: link))
+            }
         case is SoftBreak:
-            // Preserve the source's line structure (previous renderer joined
-            // wrapped lines with "\n"), so find offsets stay stable.
-            runs.append(InlineRun(text: "\n"))
+            runs.append(InlineRun(text: softBreak, isBold: bold, isItalic: italic, isStrikethrough: strike, link: link))
         case is LineBreak:
             runs.append(InlineRun(text: "\n"))
         case let emphasis as Emphasis:
@@ -390,18 +492,9 @@ public enum MarkdownBlockParser {
                 )
             }
         case let image as Image:
-            // Show the alt text for images (no remote loading in the reader).
             let alt = image.plainText
-            if !alt.isEmpty {
-                runs.append(InlineRun(
-                    text: alt,
-                    isBold: bold,
-                    isItalic: italic,
-                    isCode: code,
-                    isStrikethrough: strike,
-                    link: link
-                ))
-            }
+            runs.append(InlineRun(text: alt.isEmpty ? "Image" : alt, isBold: bold,
+                                  isItalic: italic, isStrikethrough: strike, link: link, imageSource: image.source))
         default:
             for child in markup.children {
                 appendRuns(
@@ -419,13 +512,13 @@ public enum MarkdownBlockParser {
 
     /// Merges adjacent runs that share identical styling (keeps output compact
     /// and deterministic for tests).
-    private static func coalesce(_ runs: [InlineRun]) -> [InlineRun] {
+    private func coalesce(_ runs: [InlineRun]) -> [InlineRun] {
         var result: [InlineRun] = []
         for run in runs where !run.text.isEmpty {
             if var last = result.last,
                last.isBold == run.isBold, last.isItalic == run.isItalic,
                last.isCode == run.isCode, last.isStrikethrough == run.isStrikethrough,
-               last.link == run.link {
+               last.link == run.link, last.imageSource == nil, run.imageSource == nil {
                 last.text += run.text
                 result[result.count - 1] = last
             } else {
@@ -435,7 +528,7 @@ public enum MarkdownBlockParser {
         return result
     }
 
-    private static func plainText(of markup: Markup) -> String {
+    private func plainText(of markup: Markup) -> String {
         if let text = markup as? Markdown.Text {
             return text.string
         }

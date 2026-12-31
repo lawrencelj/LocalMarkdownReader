@@ -142,6 +142,48 @@ final class MarkdownBlockParserTests: XCTestCase {
         XCTAssertTrue(MarkdownBlockParser.parse("").isEmpty)
     }
 
+    func testTaskListMarkersUseRealSourceLinesAndNumbering() {
+        let blocks = MarkdownBlockParser.parse("4. [ ] Alpha\n   - [X] Child\n\n5. [x] Beta\n\n   Another **paragraph**")
+        let markers = blocks.flatMap(\.markers)
+        XCTAssertEqual(markers.map(\.checked), [false, true, true])
+        XCTAssertEqual(markers.map(\.number), [4, nil, 5])
+        XCTAssertEqual(markers.map(\.line), [1, 2, 4])
+        XCTAssertEqual(markers.map(\.depth), [0, 1, 0])
+        XCTAssertEqual(blocks.last?.plainText, "Another paragraph")
+        XCTAssertEqual(blocks.last?.indentation, 1)
+    }
+
+    func testQuotedTasksCodeAndAlerts() {
+        let blocks = MarkdownBlockParser.parse("> [!TIP]\n> Read **this**\n>\n> - [ ] Do it\n>\n> ```sh\n> echo hi\n> ```")
+        XCTAssertEqual(blocks.first?.alert, "Tip")
+        XCTAssertEqual(blocks.first?.plainText, "Read this")
+        XCTAssertEqual(blocks.flatMap(\.markers).first?.checked, false)
+        XCTAssertEqual(blocks.last?.code, "echo hi")
+        XCTAssertTrue(blocks.allSatisfy { $0.quoteDepth == 1 })
+    }
+
+    func testTableAlignmentAndEscapedPipe() throws {
+        let table = try XCTUnwrap(MarkdownBlockParser.parse("|A|B|C|\n|:---|:---:|---:|\n|a\\|b|**c**|d<br>e|").first)
+        XCTAssertEqual(table.alignments, [.left, .center, .right])
+        XCTAssertEqual(table.tableRows.last?.map(\.plainText), ["a|b", "c", "d\ne"])
+        XCTAssertEqual(table.replacingText(rows: table.tableRows).alignments, table.alignments)
+    }
+
+    func testCSVAndPlainTextRetainLineBreaks() {
+        let csv = "ID,Item\n1,apple\n2,orange"
+        XCTAssertEqual(MarkdownBlockParser.parse(csv, format: .plainText).first?.plainText, csv)
+    }
+
+    func testBreaksReferencesImagesAndBareLinks() throws {
+        let source = "one\ntwo  \nthree\\\nfour &amp; five\n\n[guide][g] ![cat](cat.png) www.example.org\n\n[g]: https://example.org"
+        let blocks = MarkdownBlockParser.parse(source)
+        XCTAssertEqual(blocks.first?.plainText, "one two\nthree\nfour & five")
+        let runs = try XCTUnwrap(blocks.last?.runs)
+        XCTAssertEqual(runs.first?.link, "https://example.org")
+        XCTAssertEqual(runs.first(where: { $0.imageSource != nil })?.imageSource, "cat.png")
+        XCTAssertTrue(runs.contains { $0.text == "www.example.org" && $0.link != nil })
+    }
+
     // MARK: - Translatability
 
     /// Function: MarkdownBlock.isTranslatable

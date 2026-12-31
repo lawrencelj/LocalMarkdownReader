@@ -21,6 +21,9 @@ enum ContentLineSynchronizer {
 
         switch block.kind {
         case .unorderedList, .orderedList:
+            if !block.markers.isEmpty {
+                return block.markers.last(where: { $0.line <= line })?.line ?? block.sourceLine
+            }
             let lastLine = block.sourceLine + block.listItems.count - 1
             return line <= lastLine ? line : block.sourceLine
         case .table:

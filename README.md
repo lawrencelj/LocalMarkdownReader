@@ -4,8 +4,9 @@ A native macOS markdown viewer and editor built with Swift and SwiftUI.
 
 ## Features
 
-- **Formatted Rendering** — Headings, bold, italic, code blocks, lists, blockquotes, links
-- **Resizable Markdown tables** — Drag a header divider in the reader or either comparison pane. Use the arrow keys on a focused divider or right-click for sizing options. Double-click to reset that table. Widths are local to the view and never edit the file.
+- **Formatted rendering** — Headings and internal links, emphasis, strikethrough, highlighted code, nested lists and quotes, alerts, links, and standalone local images. Remote and inline images use alt text. Markdown does not execute embedded HTML.
+- **Task lists** — Click a checkbox to update the source draft. The orange tab indicator marks unsaved edits. Use **⌘S** to save; comparison checkboxes are read-only. If another app changed the file, use **Save As** to keep both copies.
+- **Resizable Markdown tables** — Widths start compact, based on the header and body text. Drag a divider at any row in the reader or either comparison pane. Use arrow keys on a focused divider or right-click for options. Double-click to restore automatic sizing. Adjustments survive scrolling, tab switches and Save until the file closes; they never edit the file. Widths follow table order, so reordering tables can change which adjustment applies.
 - **Document Outline** — Click headings to navigate
 - **Full-Text Search** — Fast search with relevance scoring
 - **Source Editor** — Edit raw markdown with live preview refresh

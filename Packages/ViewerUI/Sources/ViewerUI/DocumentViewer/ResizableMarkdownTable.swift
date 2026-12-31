@@ -1,13 +1,76 @@
+import MarkdownCore
 import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var tableDocumentID: UUID?
+}
 
 /// Widths are shared by all rows. Each drag is relative to its starting layout.
 struct TableColumnWidths: Equatable {
-    static let minimum: CGFloat = 72
+    static let minimum: CGFloat = 40
+    static let inset: CGFloat = 5
     private(set) var values: [CGFloat]
+    private let originalAvailable: CGFloat
 
     init(count: Int, available: CGFloat) {
         let width = max(Self.minimum, (available.isFinite ? available : 0) / CGFloat(max(1, count)))
         values = Array(repeating: width, count: count)
+        originalAvailable = width * CGFloat(count)
+    }
+
+    /// Measure the widest line of every cell, including the semibold header.
+    init(rows: [[AttributedString]], fontSize: CGFloat, available: CGFloat) {
+        let count = rows.map(\.count).max() ?? 0
+        self.init(count: count, available: available)
+        guard count > 0, originalAvailable > CGFloat(count) * Self.minimum else { return }
+        var ideal = Array(repeating: Self.minimum, count: count)
+        var demand = Array(repeating: CGFloat.zero, count: count)
+        for (r, row) in rows.enumerated() {
+            #if os(macOS)
+            let font = NSFont.systemFont(ofSize: fontSize, weight: r == 0 ? .semibold : .regular)
+            #else
+            let font = UIFont.systemFont(ofSize: fontSize, weight: r == 0 ? .semibold : .regular)
+            #endif
+            for (c, cell) in row.enumerated() {
+                let cellWidth = String(cell.characters).split(separator: "\n").map {
+                    (String($0) as NSString).size(withAttributes: [.font: font]).width
+                }.max() ?? 0
+                let padding = 2 * Self.inset + (c == count - 1 ? 5 : 0)
+                ideal[c] = max(ideal[c], ceil(cellWidth) + padding + 2)
+                demand[c] += cellWidth
+            }
+        }
+        values = ideal
+        guard ideal.reduce(0, +) > originalAvailable else { return }
+        // Cap short columns at their ideal width. Square-root weights approximate
+        // minimizing total wrapped lines (sum of text length / column width).
+        let weights = demand.map { max(1, $0.squareRoot()) }
+        var lo: CGFloat = 0
+        var hi = originalAvailable
+        for _ in 0..<24 {
+            let scale = (lo + hi) / 2
+            let total = ideal.indices.reduce(CGFloat.zero) {
+                $0 + min(ideal[$1], max(Self.minimum, weights[$1] * scale))
+            }
+            if total > originalAvailable { hi = scale } else { lo = scale }
+        }
+        values = ideal.indices.map { min(ideal[$0], max(Self.minimum, weights[$0] * lo)) }
+    }
+
+    /// Reflow an adjusted table when the pane changes size. Preserve the user's
+    /// proportions and any intentional overflow, without accumulating rounding.
+    func fitted(to available: CGFloat) -> Self {
+        guard originalAvailable > 0, available.isFinite else { return self }
+        var result = Self(count: values.count, available: available)
+        let target = result.originalAvailable
+        guard target != originalAvailable else { return self }
+        let minimumTotal = Self.minimum * CGFloat(values.count)
+        let extra = values.reduce(0, +) - minimumTotal
+        let scaled = max(0, values.reduce(0, +) * target / originalAvailable - minimumTotal)
+        if extra > 0 {
+            result.values = values.map { Self.minimum + ($0 - Self.minimum) * scaled / extra }
+        }
+        return result
     }
 
     func resized(at column: Int, by distance: CGFloat) -> Self {
@@ -26,15 +89,33 @@ struct TableColumnWidths: Equatable {
 
 struct ResizableMarkdownTable: View {
     let rows: [[AttributedString]]
+    let alignments: [MarkdownAlignment?]
     let sourceLine: Int
     let blockID: Int
+    let tableIndex: Int
     let showNumbers: Bool
     @Binding var focusedLine: Int?
     let currentMatch: String?
     @Environment(\.themeManager) private var themeManager
     @Environment(\.layoutDirection) private var direction
     @State private var paneWidth: CGFloat = 0
-    @State private var customWidths: TableColumnWidths?
+    @Environment(AppStateCoordinator.self) private var coordinator
+    @Environment(\.tableDocumentID) private var documentID
+    @State private var automatic: TableColumnWidths?
+
+    private var customWidths: TableColumnWidths? {
+        get { documentID.flatMap { coordinator.tableWidths[$0]?[tableIndex] } }
+        nonmutating set {
+            guard let documentID else { return }
+            coordinator.tableWidths[documentID, default: [:]][tableIndex] = newValue
+        }
+    }
+
+    private struct LayoutInput: Equatable {
+        let rows: [[AttributedString]]
+        let fontSize: CGFloat
+        let available: CGFloat
+    }
     #if os(macOS)
     @State private var drag: Resize?
     #else
@@ -58,16 +139,30 @@ struct ResizableMarkdownTable: View {
     var body: some View {
         let count = rows.map(\.count).max() ?? 0
         let available = paneWidth - (showNumbers ? 44 : 0) - 16
-        let defaults = TableColumnWidths(count: count, available: available)
-        let widths = customWidths.flatMap { $0.values.count == count ? $0 : nil } ?? defaults
+        let input = LayoutInput(rows: rows, fontSize: 14 * themeManager.fontSizeMultiplier, available: available)
+        let defaults = automatic ?? TableColumnWidths(count: count, available: available)
+        let widths = customWidths.flatMap { $0.values.count == count ? $0.fitted(to: available) : nil } ?? defaults
         let visible = drag.map { widths.resized(at: $0.column, by: $0.distance) } ?? widths
 
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows.indices, id: \.self) { index in
-                        tableRow(index, widths: visible.values, committed: widths)
+                        tableRow(index, widths: visible.values)
                         if index == 0 { Divider() }
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    HStack(spacing: 0) {
+                        if showNumbers { Color.clear.frame(width: 44).allowsHitTesting(false) }
+                        ForEach(visible.values.indices, id: \.self) { column in
+                            Color.clear.frame(width: visible.values[column])
+                                .allowsHitTesting(false)
+                                .overlay(alignment: .trailing) {
+                                    resizeHandle(column, committed: widths)
+                                        .offset(x: column == count - 1 ? 0 : (direction == .rightToLeft ? -8 : 8))
+                                }
+                        }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -78,6 +173,9 @@ struct ResizableMarkdownTable: View {
                     proxy.scrollTo(match)
                 }
             }
+        }
+        .onChange(of: input, initial: true) { _, value in
+            automatic = TableColumnWidths(rows: value.rows, fontSize: value.fontSize, available: value.available)
         }
         .overlayPreferenceValue(RowBounds.self) { bounds in
             GeometryReader { geometry in
@@ -96,7 +194,17 @@ struct ResizableMarkdownTable: View {
         }
     }
 
-    private func tableRow(_ row: Int, widths: [CGFloat], committed: TableColumnWidths) -> some View {
+    private func alignment(_ column: Int) -> TextAlignment {
+        guard alignments.indices.contains(column) else { return .leading }
+        switch alignments[column] {
+        case .center: return .center
+        case .left: return direction == .leftToRight ? .leading : .trailing
+        case .right: return direction == .leftToRight ? .trailing : .leading
+        case nil: return .leading
+        }
+    }
+
+    private func tableRow(_ row: Int, widths: [CGFloat]) -> some View {
         let line = sourceLine + (row == 0 ? 0 : row + 1)
         let focused = focusedLine == line
         return HStack(alignment: .top, spacing: 0) {
@@ -112,15 +220,18 @@ struct ResizableMarkdownTable: View {
             HStack(spacing: 0) {
                 ForEach(widths.indices, id: \.self) { column in
                     let cell = rows[row].indices.contains(column) ? rows[row][column] : AttributedString()
+                    let align = alignment(column)
                     Text(cell)
+                        .multilineTextAlignment(align)
                         .font(.system(size: 14 * themeManager.fontSizeMultiplier,
                                       weight: row == 0 ? .semibold : .regular))
                         .foregroundStyle(themeManager.color(for: .primary))
                         .textSelection(.enabled)
-                        .padding(.leading, 10)
-                        .padding(.trailing, row == 0 && column == widths.count - 1 ? 18 : 10)
-                        .padding(.vertical, 4)
-                        .frame(width: widths[column], alignment: .leading)
+                        .padding(.leading, TableColumnWidths.inset)
+                        .padding(.trailing, TableColumnWidths.inset + (column == widths.count - 1 ? 5 : 0))
+                        .padding(.vertical, 2)
+                        .frame(width: widths[column], alignment: align == .center ? .center :
+                                (align == .trailing ? .trailing : .leading))
                         .fixedSize(horizontal: false, vertical: true)
                         .id("seg-\(blockID)-r\(row)-c\(column)")
                     if column + 1 < widths.count {
@@ -130,20 +241,6 @@ struct ResizableMarkdownTable: View {
                 }
             }
             .background(row == 0 ? Color.gray.opacity(0.08) : Color.clear)
-            .overlay(alignment: .leading) {
-                if row == 0 {
-                    HStack(spacing: 0) {
-                        ForEach(widths.indices, id: \.self) { column in
-                            Color.clear.frame(width: widths[column])
-                                .allowsHitTesting(false)
-                                .overlay(alignment: .trailing) {
-                                    resizeHandle(column, committed: committed)
-                                        .offset(x: column == widths.count - 1 ? 0 : 8)
-                                }
-                        }
-                    }
-                }
-            }
         }
         .padding(.vertical, 2)
         .background(focused ? Color.accentColor.opacity(0.12)
@@ -202,6 +299,7 @@ private struct MacColumnGrip: NSViewRepresentable {
     final class Grip: NSView {
         var control: MacColumnGrip?
         private var origin: CGFloat?
+        override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -210,8 +308,9 @@ private struct MacColumnGrip: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             let focused = window?.firstResponder === self
             (focused || origin != nil ? NSColor.controlAccentColor : .secondaryLabelColor).setFill()
+            NSRect(x: bounds.midX - 0.5, y: 0, width: 1, height: bounds.height).fill()
             for x in [bounds.midX - 3, bounds.midX + 1] {
-                NSBezierPath(roundedRect: NSRect(x: x, y: bounds.midY - 7, width: 2, height: 14),
+                NSBezierPath(roundedRect: NSRect(x: x, y: 7, width: 2, height: 14),
                              xRadius: 1, yRadius: 1).fill()
             }
         }

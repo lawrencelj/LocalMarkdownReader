@@ -14,11 +14,11 @@ final class TableColumnWidthsTests: XCTestCase {
 
     func testNarrowPaneAllowsOverflowAndIndividualColumnsCannotCollapse() {
         let small = TableColumnWidths(count: 3, available: 100)
-        XCTAssertEqual(small.values, [72, 72, 72])
-        XCTAssertEqual(small.resized(at: 1, by: 80).values, [72, 152, 72])
+        XCTAssertEqual(small.values, [40, 40, 40])
+        XCTAssertEqual(small.resized(at: 1, by: 80).values, [40, 120, 40])
         XCTAssertEqual(small.resized(at: 0, by: -500), small)
         let large = TableColumnWidths(count: 2, available: 400)
-        XCTAssertEqual(large.resized(at: 0, by: -500).values, [72, 328])
+        XCTAssertEqual(large.resized(at: 0, by: -500).values, [40, 360])
     }
 
     func testLastAndSingleColumnCanResize() {
@@ -27,6 +27,29 @@ final class TableColumnWidthsTests: XCTestCase {
         let single = TableColumnWidths(count: 1, available: 400)
         XCTAssertEqual(single.resized(at: 0, by: -100).values, [300])
         XCTAssertEqual(single.resized(at: 0, by: 125).values, [525])
+    }
+
+    func testFittedWidthsRetainDragAcrossPaneChanges() {
+        let layout = TableColumnWidths(count: 3, available: 600).resized(at: 0, by: 80)
+        let wider = layout.fitted(to: 840)
+        XCTAssertGreaterThan(wider.values[0], wider.values[2])
+        XCTAssertLessThan(wider.values[1], wider.values[2])
+        XCTAssertEqual(wider.values.reduce(0, +), 840, accuracy: 0.01)
+        XCTAssertEqual(layout.fitted(to: 100).values, [40, 40, 40])
+        XCTAssertEqual(layout.fitted(to: 600), layout)
+        XCTAssertEqual(layout.fitted(to: .infinity), layout)
+    }
+
+    func testCompactAutomaticSizingUsesAllRowsAndHonorsMinimum() {
+        let rows: [[AttributedString]] = [["ID", "Name", "Notes"], ["1", "Jo", "短い"],
+            ["2", "Li", "This is a long cell that should use the rest of the available space."]]
+        let wide = TableColumnWidths(rows: rows, fontSize: 14, available: 950)
+        XCTAssertLessThan(wide.values.reduce(0, +), 700)
+        XCTAssertEqual(wide.values[0], 40)
+        let narrow = TableColumnWidths(rows: rows, fontSize: 14, available: 350)
+        XCTAssertEqual(narrow.values.reduce(0, +), 350, accuracy: 0.01)
+        XCTAssertGreaterThan(narrow.values[2], 240)
+        XCTAssertEqual(TableColumnWidths(rows: rows, fontSize: 14, available: 90).values, [40, 40, 40])
     }
 
     func testInvalidInputDoesNotCorruptWidths() {
